@@ -19,7 +19,9 @@ Begriffe:
   Ladung.
 - Verbrauch: Temperaturabfall des Speichers ausserhalb von Ladungen. Die
   erste Stunde nach einer Ladung zaehlt nicht, weil sich der Speicher dann
-  noch durchmischt.
+  noch durchmischt. Gezaehlt wird nur ein neuer Tiefstwert seit der
+  letzten Ladung, damit Sensorrauschen (55, 56, 55) nicht als Verbrauch
+  erscheint.
 - Optimaler Ladezeitpunkt je Wochentag: Die Ladung soll kurz vor dem
   Hauptverbrauch fertig sein. Hauptverbrauch sind die zwei
   aufeinanderfolgenden Stunden mit dem groessten durchschnittlichen
@@ -51,7 +53,7 @@ LADUNGEN_ZUSAMMENFASSEN = 10 * 60  # Unterbrechung kuerzer als 10 min
 NACHLAUF_MAXIMUM = 45 * 60  # Temperaturspitze nach Ladungsende
 MISCHZEIT = 60 * 60  # nach einer Ladung kein Verbrauch zaehlen
 STANDARD_LADEDAUER_MIN = 30
-MIN_TAGE = 2
+MIN_TAGE = 3
 MIN_VERBRAUCH_K = 1.0
 TOPICS = ("TOP10", "TOP20", "TOP2", "TOP9")
 
@@ -140,24 +142,37 @@ def haltedauern(ladungen: list[dict]) -> list[dict]:
 
 
 def verbrauch_je_tag(proben: list[Probe], ladungen: list[dict]) -> dict[str, list[float]]:
-    """Temperaturabfall ausserhalb von Ladungen je Ortsdatum und Stunde."""
+    """Temperaturabfall ausserhalb von Ladungen je Ortsdatum und Stunde.
+
+    TOP10 springt im Ruhezustand oft um 1 K hin und her (etwa 55, 56, 55).
+    Deshalb zaehlt nicht jeder Abwaertsschritt, sondern nur ein neuer
+    Tiefstwert seit der letzten Ladung: Pro Ruhephase gibt es einen
+    Referenzwert. Faellt TOP10 darunter, wird die Differenz als Verbrauch
+    gezaehlt und die Referenz auf den neuen Wert gesetzt. Ein Anstieg hebt
+    die Referenz nicht an. Waehrend einer Ladung und der Mischzeit danach
+    folgt die Referenz einfach dem aktuellen Wert, so dass die Ruhephase
+    mit dem Wert am Ende der Mischzeit beginnt.
+    Beispiele: 55, 56, 55 ergibt 0 K. 56, 55, 54 ergibt 2 K.
+    """
     sperren = [(l["start"], l["ende"] + MISCHZEIT) for l in ladungen]
     tage: dict[str, list[float]] = {}
     k = 0
-    vorher = None
+    referenz: float | None = None
     for probe in proben:
         zeit, t10, t20 = probe[0], probe[1], probe[2]
         if t10 is None:
             continue
-        if vorher is not None and t10 < vorher[1] and t20 != 1:
-            while k < len(sperren) and sperren[k][1] < zeit:
-                k += 1
-            gesperrt = k < len(sperren) and sperren[k][0] <= zeit <= sperren[k][1]
-            if not gesperrt:
-                ort = dt_util.as_local(dt_util.utc_from_timestamp(zeit))
-                tag = tage.setdefault(ort.date().isoformat(), [0.0] * 24)
-                tag[ort.hour] += vorher[1] - t10
-        vorher = (zeit, t10)
+        while k < len(sperren) and sperren[k][1] < zeit:
+            k += 1
+        gesperrt = t20 == 1 or (k < len(sperren) and sperren[k][0] <= zeit <= sperren[k][1])
+        if gesperrt or referenz is None:
+            referenz = t10
+            continue
+        if t10 < referenz:
+            ort = dt_util.as_local(dt_util.utc_from_timestamp(zeit))
+            tag = tage.setdefault(ort.date().isoformat(), [0.0] * 24)
+            tag[ort.hour] += referenz - t10
+            referenz = t10
     return tage
 
 

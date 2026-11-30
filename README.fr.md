@@ -4,7 +4,7 @@
 
 Intégration Home Assistant pour les pompes à chaleur Panasonic Aquarea via HeishaMon, sans MQTT, directement par l'interface HTTP.
 
-Version 1.7.0
+Version 1.8.0
 
 ## Ce que fait l'intégration
 
@@ -40,9 +40,8 @@ Ajouter le projet comme dépôt personnalisé (Custom Repository) avec la catég
 | Lissage des valeurs | atténue les sauts des températures en nombres entiers |
 | Répétitions requises | combien de fois une nouvelle valeur doit être confirmée, 2 à 20 |
 | Compteur électrique externe | facultatif, capteur de puissance pour la pompe à chaleur seule, par exemple un Shelly |
-| Entité météo | facultatif, pour « Eau chaude à l'heure la plus chaude », réglable uniquement via « Configurer » |
 | Durée maximale de charge | pour la charge d'eau chaude forcée, minutes, par défaut 120, plage 15 à 240 |
-| Début au plus tôt et au plus tard | plage horaire pour le début de la charge d'eau chaude, heures pleines, par défaut 11 h à 17 h, la dernière heure est incluse |
+| Début au plus tôt et au plus tard | plage horaire pour le début de la charge d'eau chaude, heures pleines, par défaut 11 h à 17 h, la dernière heure est incluse. Si elle ne convient pas à la période de besoin, la période de besoin est prioritaire |
 
 L'intervalle, le mode de commande, le lissage et le compteur électrique peuvent être modifiés ensuite via "Configurer". L'adresse, le nom d'utilisateur et le mot de passe via "Reconfigurer". Si l'adresse change, l'appareil, les entités et l'historique sont conservés.
 
@@ -243,9 +242,9 @@ Termes :
 - Charge : la vanne trois voies est sur eau chaude. Les interruptions de moins de 10 minutes (par exemple dégivrage) comptent comme une seule charge.
 - Charge complète : la température du ballon atteint la consigne.
 - Durée de tenue : de la fin d'une charge complète jusqu'à la charge régulière suivante (pas une charge forcée). Si la charge suivante est forcée, la période n'est pas comptée, car la pompe à chaleur n'aurait pas encore rechargé d'elle même.
-- Consommation : baisse de la température du ballon en dehors des charges. La première heure après une charge ne compte pas, le ballon se mélange encore.
+- Consommation : baisse de la température du ballon en dehors des charges. La première heure après une charge ne compte pas, le ballon se mélange encore. Seule une baisse sous la valeur la plus basse depuis la dernière charge est comptée. Si la sonde oscille simplement entre deux valeurs (par exemple 55 et 56 °C), cela ne compte pas comme consommation.
 
-Heure de charge optimale : la charge doit être terminée peu avant la consommation principale du jour de la semaine, indépendamment de la température extérieure. La consommation principale correspond aux deux heures consécutives avec la consommation moyenne la plus élevée ce jour là. Début de charge = début de la consommation principale moins la durée de charge typique (médiane des charges complètes), arrondi vers le bas à 15 minutes. Il faut au moins 2 jours évalués de ce jour de la semaine et 1 K de consommation, sinon la valeur est inconnue. L'attribut `verbrauch_k_je_stunde` indique la consommation moyenne par heure en kelvin. La charge quotidienne n'est pas modifiée, la valeur sert uniquement à l'affichage.
+Heure de charge optimale : la charge doit être terminée peu avant la consommation principale du jour de la semaine, indépendamment de la température extérieure. La consommation principale correspond aux deux heures consécutives avec la consommation moyenne la plus élevée ce jour là. Début de charge = début de la consommation principale moins la durée de charge typique (médiane des charges complètes), arrondi vers le bas à 15 minutes. Il faut au moins 3 jours évalués de ce jour de la semaine et 1 K de consommation, sinon la valeur est inconnue. L'attribut `verbrauch_k_je_stunde` indique la consommation moyenne par heure en kelvin. La charge quotidienne n'est pas modifiée, la valeur sert uniquement à l'affichage.
 
 ## Vérification des mises à jour du micrologiciel
 
@@ -260,12 +259,14 @@ L'entité « Micrologiciel » (`update.heishamon_<IP>_firmware`) affiche le micr
 
 Facultatif. Souvent l'eau chaude dure 24 heures ou plus, et la pompe à chaleur recharge à un moment froid, par exemple la nuit. Cette fonction force la charge une fois par jour à l'heure où la température extérieure est la plus élevée. La pompe à chaleur fonctionne alors avec un meilleur rendement.
 
-Configuration : dans « Configurer », choisir une entité météo avec une prévision horaire. L'intégration détecte les entités météo existantes avec prévision horaire, les liste dans la boîte de dialogue et en propose une, Met.no en priorité. Si aucune n'est trouvée, ajouter d'abord une intégration météo, par exemple « Meteorologisk institutt (Met.no) », qui utilise la position de Home Assistant. Fonctionne uniquement avec commande (lecture seule désactivée).
+Configuration : sur l'appareil, régler la sélection « Source météo » et les heures « Eau chaude nécessaire à partir de » et « Eau chaude nécessaire jusqu'à », puis activer l'interrupteur « Eau chaude à l'heure la plus chaude ». La sélection affiche toutes les entités météo avec prévision horaire, par exemple l'entité Met.no créée par Home Assistant lors de la première configuration ou une entité externe comme Open-Meteo. « Automatique » prend la première trouvée, Met.no en priorité, et passe à la suivante si une source ne fournit pas de prévision. Si aucune n'est trouvée, ajouter d'abord une intégration météo, par exemple « Meteorologisk institutt (Met.no) », qui utilise la position de Home Assistant. Une entité météo choisie dans « Configurer » jusqu'à la version 1.7 est reprise. Fonctionne uniquement avec commande (lecture seule désactivée).
+
+Période de besoin : l'eau chaude est nécessaire de « à partir de » à « jusqu'à », par défaut 18 h à 22 h. La charge est terminée à « à partir de » et ne tourne jamais pendant la période de besoin. La recherche porte donc uniquement sur la période entre « jusqu'à » (fin de la période de besoin précédente) et « à partir de » moins la durée de charge attendue. La durée de charge attendue est la durée maximale de chauffe de l'eau chaude de la pompe à chaleur (TOP159, à partir de HeishaMon 4.3.0), au plus la durée maximale réglée. Sans TOP159, la durée maximale s'applique. Exemple : à partir de 18 h, TOP159 60 minutes, début au plus tard 17 h. Si « à partir de » est le matin, par exemple 6 h à 22 h, la charge a lieu la nuit, à l'heure la plus chaude entre 22 h et 5 h.
 
 Fonctionnement :
 
-1. Toutes les 30 minutes, la prévision horaire est lue. L'heure prévue est celle de la température la plus élevée dans la plage horaire (par défaut 11 h à 17 h), à partir de maintenant. L'écart entre deux charges reste ainsi à peu près le même, même si l'heure la plus chaude d'une journée est tard le soir. Si deux heures ont la même température, la plus tôt est retenue. Une fois la charge du jour terminée, ou si la plage horaire du jour est passée, le jour suivant est planifié, si la prévision va jusque là. Le plan ne passe à une autre heure que si celle ci est prévue au moins 0,5 °C plus chaude. À partir de 60 minutes avant le début prévu, le plan est fixé.
-2. À l'heure prévue, « Forcer l'eau chaude » (`SetForceDHW`) est activé, une fois par jour. Avant cela, on vérifie :
+1. Toutes les 30 minutes, la prévision horaire est lue. L'heure prévue est celle de la température la plus élevée, à partir de maintenant, qui se trouve dans la plage horaire de début (par défaut 11 h à 17 h) et se termine à temps avant « à partir de ». Si aucune heure de la plage horaire ne se trouve dans cette période, la période de besoin est prioritaire et la plage horaire est ignorée. Si deux heures ont la même température, la plus tôt est retenue. Si la prochaine période de besoin est déjà couverte ou s'il ne reste plus assez de temps, la suivante est planifiée, si la prévision va jusque là. Le plan ne passe à une autre heure que si celle ci est prévue au moins 0,5 °C plus chaude. À partir de 60 minutes avant le début prévu, le plan est fixé.
+2. À l'heure prévue, « Forcer l'eau chaude » (`SetForceDHW`) est activé, une fois par période de besoin. Avant cela, on vérifie :
    - Le mode de fonctionnement comprend il l'eau chaude ? Selon la documentation HeishaMon, le forçage n'agit qu'alors. Sinon, la journée est sautée.
    - Le ballon est il sous sa consigne ? Sinon, la journée est sautée.
 3. La pompe à chaleur arrête elle même le forçage dès que le ballon atteint sa température d'arrêt. Selon le manuel de service Panasonic, c'est, sans résistance d'appoint, la consigne + 1 °C pendant 20 secondes. L'intégration n'interrompt pas la charge. Elle ne désactive le forçage que lorsque la durée maximale est écoulée ou que l'interrupteur est désactivé. La charge n'est considérée comme terminée que lorsque la pompe à chaleur signale le forçage comme désactivé. D'ici là, la commande d'arrêt est répétée toutes les 3 minutes.
@@ -276,7 +277,10 @@ Entités :
 | Entité | Signification |
 |---|---|
 | Interrupteur « Eau chaude à l'heure la plus chaude » | active ou désactive la fonction. Désactiver arrête une charge en cours. Conservé après un redémarrage |
-| Capteur « Charge d'eau chaude prévue » | date et heure prévues, après la charge du jour déjà celles du lendemain. Attributs : statut, température maximale, jour traité, début, durée maximale, entité météo |
+| Capteur « Charge d'eau chaude prévue » | date et heure prévues, après la charge déjà celles de la prochaine période de besoin. Attributs : statut, température maximale, jour traité, début, durée maximale, entité météo utilisée, nécessaire à partir de (date et heure), durée de charge attendue |
+| Heure « Eau chaude nécessaire à partir de » | à partir de ce moment le ballon doit être chargé. Par défaut 18:00. Conservé après un redémarrage |
+| Heure « Eau chaude nécessaire jusqu'à » | jusqu'à ce moment l'eau chaude est nécessaire, pas de charge entre les deux. Par défaut 22:00. Conservé après un redémarrage |
+| Sélection « Source météo » | « Automatique » ou une entité météo avec prévision horaire. Attribut : genutzt (utilisée). Conservé après un redémarrage |
 | Capteur « Dernière charge d'eau chaude » | date et heure du début de la dernière charge forcée. Conservé après un redémarrage |
 
 Valeurs de l'attribut `status` : `geplant` (prévu), `laeuft` (en cours), `erledigt` (terminé), `uebersprungen_speicher_voll` (ballon plein), `uebersprungen_modus_ohne_warmwasser` (mode sans eau chaude), `nicht_angenommen` (non accepté), `beendet_hoechstdauer` (durée maximale atteinte), `keine_vorhersage` (pas de prévision), `aus` (désactivé), `fehler_befehl` (commande échouée, répétée chaque minute), `beenden_nicht_bestaetigt` (la pompe à chaleur signale encore le forçage après la commande d'arrêt, répétée toutes les 3 minutes).

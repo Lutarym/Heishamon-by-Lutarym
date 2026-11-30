@@ -4,7 +4,7 @@
 
 Home Assistant Integration für Panasonic Aquarea Wärmepumpen über HeishaMon, ohne MQTT, direkt über die HTTP-Schnittstelle.
 
-Version 1.7.0
+Version 1.8.0
 
 ## Was die Integration macht
 
@@ -40,9 +40,8 @@ Als eigenes Repository (Custom Repository) mit der Kategorie **Integration** hin
 | Werte beruhigen | glättet das Zappeln ganzzahliger Temperaturwerte |
 | Nötige Wiederholungen | wie oft ein neuer Wert bestätigt sein muss, 2 bis 20 |
 | Externer Strommesser | optional, Leistungssensor nur für die Wärmepumpe, etwa ein Shelly |
-| Wetter-Entity | optional, für „Warmwasser zur wärmsten Tageszeit“, nur über „Konfigurieren“ einstellbar |
 | Höchstdauer der Ladung | für die erzwungene Warmwasserladung, Minuten, Standard 120, Bereich 15 bis 240 |
-| Frühester und spätester Start | Zeitfenster für den Start der Warmwasserladung, volle Stunden, Standard 11 bis 17 Uhr, die späteste Stunde zählt noch mit |
+| Frühester und spätester Start | Zeitfenster für den Start der Warmwasserladung, volle Stunden, Standard 11 bis 17 Uhr, die späteste Stunde zählt noch mit. Passt es nicht zur Bedarfszeit, hat die Bedarfszeit Vorrang |
 
 Takt, Steuerbarkeit, Beruhigung und Strommesser lassen sich später über "Konfigurieren" ändern. Adresse, Benutzer und Passwort über "Neu konfigurieren". Ändert sich die Adresse, bleiben Gerät, Entities und Verlauf erhalten.
 
@@ -243,9 +242,9 @@ Begriffe:
 - Ladung: Das Dreiwegeventil steht auf Warmwasser. Unterbrechungen unter 10 Minuten (zum Beispiel Abtauen) zählen als eine Ladung.
 - Volle Ladung: Die Speichertemperatur erreicht den Sollwert.
 - Haltedauer: vom Ende einer vollen Ladung bis zur nächsten regulären Ladung (keine Zwangsladung). Ist die nächste Ladung eine Zwangsladung, wird der Zeitraum nicht gewertet, weil die Wärmepumpe von selbst noch nicht nachgeladen hätte.
-- Verbrauch: Abfall der Speichertemperatur außerhalb von Ladungen. Die erste Stunde nach einer Ladung zählt nicht, der Speicher durchmischt sich dann noch.
+- Verbrauch: Abfall der Speichertemperatur außerhalb von Ladungen. Die erste Stunde nach einer Ladung zählt nicht, der Speicher durchmischt sich dann noch. Gezählt wird nur, wenn die Temperatur unter den tiefsten Wert seit der letzten Ladung fällt. Springt der Fühler nur zwischen zwei Werten hin und her (etwa 55 und 56 °C), zählt das nicht als Verbrauch.
 
-Optimaler Ladezeitpunkt: Die Ladung soll kurz vor dem Hauptverbrauch des Wochentags fertig sein, unabhängig von der Außentemperatur. Hauptverbrauch sind die zwei aufeinanderfolgenden Stunden mit dem größten durchschnittlichen Verbrauch an diesem Wochentag. Ladestart = Beginn des Hauptverbrauchs minus typische Ladedauer (Median der vollen Ladungen), abgerundet auf 15 Minuten. Nötig sind mindestens 2 ausgewertete Tage dieses Wochentags und 1 K Verbrauch, sonst ist der Wert unbekannt. Das Attribut `verbrauch_k_je_stunde` zeigt den mittleren Verbrauch je Stunde in Kelvin. Die Tagesladung wird dadurch nicht verändert, der Wert dient nur zur Anzeige.
+Optimaler Ladezeitpunkt: Die Ladung soll kurz vor dem Hauptverbrauch des Wochentags fertig sein, unabhängig von der Außentemperatur. Hauptverbrauch sind die zwei aufeinanderfolgenden Stunden mit dem größten durchschnittlichen Verbrauch an diesem Wochentag. Ladestart = Beginn des Hauptverbrauchs minus typische Ladedauer (Median der vollen Ladungen), abgerundet auf 15 Minuten. Nötig sind mindestens 3 ausgewertete Tage dieses Wochentags und 1 K Verbrauch, sonst ist der Wert unbekannt. Das Attribut `verbrauch_k_je_stunde` zeigt den mittleren Verbrauch je Stunde in Kelvin. Die Tagesladung wird dadurch nicht verändert, der Wert dient nur zur Anzeige.
 
 ## Prüfung auf Firmware-Updates
 
@@ -260,12 +259,14 @@ Die Entity „Firmware“ (`update.heishamon_<IP>_firmware`) zeigt die installie
 
 Optional. Oft hält das Warmwasser 24 Stunden oder länger, und die Wärmepumpe lädt zu einer kalten Zeit nach, zum Beispiel nachts. Diese Funktion erzwingt die Ladung einmal am Tag zu der Stunde mit der höchsten Außentemperatur. Die Wärmepumpe arbeitet dann mit besserem Wirkungsgrad.
 
-Einrichtung: unter „Konfigurieren“ eine Wetter-Entity mit stündlicher Vorhersage wählen. Die Integration erkennt vorhandene Wetter-Entities mit stündlicher Vorhersage, listet sie im Dialog auf und schlägt eine vor, Met.no bevorzugt. Wird keine gefunden, zuerst eine Wetter-Integration hinzufügen, zum Beispiel „Meteorologisk institutt (Met.no)“, die den Standort von Home Assistant nutzt. Funktioniert nur mit Steuerung (Nur lesen aus).
+Einrichtung: am Gerät die Auswahl „Wetterquelle“ und die Zeiten „Warmwasser benötigt ab“ und „Warmwasser benötigt bis“ einstellen, dann den Schalter „Warmwasser zur wärmsten Tageszeit“ einschalten. Die Auswahl zeigt alle Wetter-Entities mit stündlicher Vorhersage, zum Beispiel die von Home Assistant bei der Ersteinrichtung angelegte Met.no-Entity oder eine externe wie Open-Meteo. „Automatisch“ nimmt die erste gefundene, Met.no bevorzugt, und weicht auf die nächste aus, wenn eine keine Vorhersage liefert. Wird keine gefunden, zuerst eine Wetter-Integration hinzufügen, zum Beispiel „Meteorologisk institutt (Met.no)“, die den Standort von Home Assistant nutzt. Eine bis Version 1.7 unter „Konfigurieren“ gewählte Wetter-Entity wird übernommen. Funktioniert nur mit Steuerung (Nur lesen aus).
+
+Bedarfszeit: Warmwasser wird von „benötigt ab“ bis „benötigt bis“ gebraucht, Standard 18 bis 22 Uhr. Die Ladung ist zu „benötigt ab“ fertig und läuft nie während der Bedarfszeit. Gesucht wird deshalb nur zwischen „benötigt bis“ (Ende der vorigen Bedarfszeit) und „benötigt ab“ minus erwarteter Ladedauer. Die erwartete Ladedauer ist die maximale Warmwasser-Ladezeit der Wärmepumpe (TOP159, ab HeishaMon 4.3.0), höchstens die eingestellte Höchstdauer. Ohne TOP159 gilt die Höchstdauer. Beispiel: benötigt ab 18 Uhr, TOP159 60 Minuten, spätester Start 17 Uhr. Liegt „benötigt ab“ morgens, etwa 6 Uhr bis 22 Uhr, wird über Nacht geladen, zur wärmsten Stunde zwischen 22 Uhr und 5 Uhr.
 
 Ablauf:
 
-1. Alle 30 Minuten wird die stündliche Vorhersage gelesen. Geplant wird die Stunde mit der höchsten Temperatur innerhalb des Zeitfensters (Standard 11 bis 17 Uhr), ab jetzt. So bleibt der Abstand zwischen zwei Ladungen etwa gleich, auch wenn die wärmste Stunde eines Tages spät am Abend liegt. Haben zwei Stunden die gleiche Temperatur, gilt die frühere. Ist die heutige Ladung erledigt oder ist das Zeitfenster für heute vorbei, wird der nächste Tag geplant, sofern die Vorhersage so weit reicht. Auf eine andere Stunde wird nur umgeplant, wenn diese mindestens 0,5 °C wärmer vorhergesagt wird. Ab 60 Minuten vor dem geplanten Start steht der Plan fest.
-2. Zur geplanten Stunde wird „Warmwasser erzwingen“ (`SetForceDHW`) eingeschaltet, einmal am Tag. Vorher wird geprüft:
+1. Alle 30 Minuten wird die stündliche Vorhersage gelesen. Geplant wird die Stunde mit der höchsten Temperatur, ab jetzt, die im Zeitfenster für den Start liegt (Standard 11 bis 17 Uhr) und rechtzeitig vor „benötigt ab“ fertig wird. Liegt keine Stunde des Zeitfensters in dieser Zeit, hat die Bedarfszeit Vorrang und das Zeitfenster wird nicht beachtet. Haben zwei Stunden die gleiche Temperatur, gilt die frühere. Ist die nächste Bedarfszeit schon versorgt oder reicht die Zeit nicht mehr, wird die darauf folgende geplant, sofern die Vorhersage so weit reicht. Auf eine andere Stunde wird nur umgeplant, wenn diese mindestens 0,5 °C wärmer vorhergesagt wird. Ab 60 Minuten vor dem geplanten Start steht der Plan fest.
+2. Zur geplanten Stunde wird „Warmwasser erzwingen“ (`SetForceDHW`) eingeschaltet, einmal je Bedarfszeit. Vorher wird geprüft:
    - Enthält der Betriebsmodus Warmwasser? Laut HeishaMon-Doku wirkt das Erzwingen nur dann. Wenn nicht, wird der Tag übersprungen.
    - Liegt der Speicher unter dem Sollwert? Wenn nicht, wird der Tag übersprungen.
 3. Die Wärmepumpe beendet das Erzwingen selbst, sobald der Speicher ihre Abschalttemperatur erreicht. Laut Panasonic-Service-Anleitung ist das ohne Heizstab Sollwert + 1 °C für 20 Sekunden. Die Integration unterbricht die Ladung nicht. Sie schaltet das Erzwingen nur aus, wenn die Höchstdauer abgelaufen ist oder der Schalter ausgeschaltet wird. Als beendet gilt die Ladung erst, wenn die Wärmepumpe das Erzwingen als aus meldet. Bis dahin wird der Aus-Befehl alle 3 Minuten wiederholt.
@@ -276,7 +277,10 @@ Entities:
 | Entity | Bedeutung |
 |---|---|
 | Schalter „Warmwasser zur wärmsten Tageszeit“ | schaltet die Funktion ein oder aus. Aus beendet eine laufende Ladung. Bleibt nach einem Neustart erhalten |
-| Sensor „Geplante Warmwasserladung“ | geplantes Datum und Uhrzeit, nach der heutigen Ladung schon die von morgen. Attribute: Status, Höchsttemperatur, Tag erledigt, Start, Höchstdauer, Wetter-Entity |
+| Sensor „Geplante Warmwasserladung“ | geplantes Datum und Uhrzeit, nach der Ladung schon die für die nächste Bedarfszeit. Attribute: Status, Höchsttemperatur, Tag erledigt, Start, Höchstdauer, genutzte Wetter-Entity, benötigt ab (Datum und Uhrzeit), erwartete Ladedauer |
+| Zeit „Warmwasser benötigt ab“ | ab dann muss der Speicher geladen sein. Standard 18:00. Bleibt nach einem Neustart erhalten |
+| Zeit „Warmwasser benötigt bis“ | bis dann wird Warmwasser gebraucht, dazwischen wird nicht geladen. Standard 22:00. Bleibt nach einem Neustart erhalten |
+| Auswahl „Wetterquelle“ | „Automatisch“ oder eine Wetter-Entity mit stündlicher Vorhersage. Attribut: genutzt. Bleibt nach einem Neustart erhalten |
 | Sensor „Letzte Warmwasserladung“ | Datum und Uhrzeit des Starts der letzten erzwungenen Ladung. Bleibt nach einem Neustart erhalten |
 
 Werte des Attributs `status`: `geplant`, `laeuft`, `erledigt`, `uebersprungen_speicher_voll`, `uebersprungen_modus_ohne_warmwasser`, `nicht_angenommen`, `beendet_hoechstdauer`, `keine_vorhersage`, `aus`, `fehler_befehl` (Befehl fehlgeschlagen, wird jede Minute wiederholt), `beenden_nicht_bestaetigt` (Wärmepumpe meldet nach dem Aus-Befehl weiter Erzwingen, wird alle 3 Minuten wiederholt).

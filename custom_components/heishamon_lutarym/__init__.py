@@ -65,6 +65,7 @@ PLATFORMS = [
     Platform.SELECT,
     Platform.BUTTON,
     Platform.UPDATE,
+    Platform.TIME,
 ]
 
 
@@ -222,10 +223,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         ),
     }
 
-    # Warmwasser zur waermsten Tageszeit: nur mit Steuerung und Wetter-Entity
+    # Warmwasser zur waermsten Tageszeit: nur mit Steuerung. Die Wetter-Entity
+    # aus den Optionen (bis 1.7.x) ist nur noch der Startwert der Wetterquelle.
     wetter_entity = einstellung(entry, CONF_WEATHER_ENTITY, None) or None
     planer = None
-    if wetter_entity and not listening_only:
+    if not listening_only:
         planer = WarmwasserPlaner(
             hass,
             entry.entry_id,
@@ -245,6 +247,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             ("switch", "dhw_warmest_time"),
             ("sensor", "dhw_planned"),
             ("sensor", "dhw_last_charge"),
+            ("time", "dhw_needed_from"),
+            ("time", "dhw_needed_until"),
+            ("select", "dhw_weather_source"),
         ):
             entity_id = register.async_get_entity_id(
                 plattform, DOMAIN, f"heishamon_{kennung}_{schluessel}"

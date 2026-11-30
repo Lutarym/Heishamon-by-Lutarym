@@ -1108,6 +1108,12 @@
           "mode_2": "Heating",
           "mode_3": "Heating and cooling"
         }
+      },
+      "dhw_weather_source": {
+        "name": "Weather source",
+        "state": {
+          "auto": "Automatic"
+        }
       }
     },
     "button": {
@@ -1119,20 +1125,27 @@
       "firmware": {
         "name": "Firmware"
       }
+    },
+    "time": {
+      "dhw_needed_from": {
+        "name": "Hot water needed from"
+      },
+      "dhw_needed_until": {
+        "name": "Hot water needed until"
+      }
     }
   },
   "options": {
     "step": {
       "init": {
         "title": "Adjust Heishamon",
-        "description": "These settings take effect right after saving. Weather entities found with an hourly forecast ({anzahl}): {wetter}. If none is listed, first add a weather integration, for example Meteorologisk institutt (Met.no).",
+        "description": "These settings take effect right after saving. The weather source and “Hot water needed from” and “until” are set on the device.",
         "data": {
           "update_interval": "Update interval in seconds, 1 to 300",
           "listening_only": "Read only (do not create controls)",
           "stabilize": "Steady readings (suppress temperature jitter)",
           "stabilize_count": "Required repetitions, 2 to 20",
           "power_entity": "External power meter (optional)",
-          "weather_entity": "Weather entity for hot water at the warmest time of day (optional)",
           "dhw_max_minutes": "Maximum duration of the forced hot water charge (minutes, 15 to 240)",
           "dhw_window_start": "Earliest start of the hot water charge (full hour, 0 to 23)",
           "dhw_window_end": "Latest start of the hot water charge (full hour, 0 to 23)",
@@ -1141,9 +1154,8 @@
         },
         "data_description": {
           "power_entity": "Power sensor that measures only the heat pump, for example a Shelly. With it the COP can also be measured instead of calculated from heat pump values. Switch with the \"COP source\" selection on the device. Leave empty if none is available.",
-          "weather_entity": "The warmest hour of the day is taken from the hourly forecast of this weather entity. At that hour the hot water charge is forced. A weather entity found is suggested automatically, Met.no preferred. Leave empty to turn the function off. Only with control (read only off).",
           "dhw_max_minutes": "After that the forcing is ended, even if the tank has not reached the setpoint yet.",
-          "dhw_window_start": "The warmest hour is only searched within this time window. This keeps the gap between two charges about the same. Default 11.",
+          "dhw_window_start": "The warmest hour is only searched within this time window. This keeps the gap between two charges about the same. If no hour of it lies between “Hot water needed until” and “Hot water needed from” minus the charge time, the time of need takes priority. Default 11.",
           "dhw_window_end": "This hour still counts. Default 17.",
           "grid_entity": "Power currently drawn from the grid. Positive = import, negative = export. The part of the heat pump power that does not come from the grid counts as PV or battery power.",
           "electricity_price": "For the cost of the hot water charges. With a grid import sensor only power from the grid counts."

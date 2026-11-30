@@ -1,8 +1,9 @@
-"""Auswahllisten fuer Betriebsmodi und die Quelle des COP."""
+"""Auswahllisten fuer Betriebsmodi, die Quelle des COP und die Wetterquelle."""
 from __future__ import annotations
 
 from homeassistant.components.select import SelectEntity
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -33,6 +34,9 @@ async def async_setup_entry(
         )
         if alte_id:
             registry.async_remove(alte_id)
+
+    if data.get("warmwasser") is not None:
+        entities.append(HeishamonWetterquelle(coordinator, geraet, data["warmwasser"]))
 
     if not data["listening_only"]:
         entities.extend(
@@ -147,3 +151,48 @@ class HeishamonCopQuelle(HeishamonEntity, SelectEntity, RestoreEntity):
     async def async_select_option(self, option: str) -> None:
         self._wahl.setzen(option)
         self.async_write_ha_state()
+
+
+class HeishamonWetterquelle(HeishamonEntity, SelectEntity):
+    """Waehlt die Wettervorhersage fuer "Warmwasser zur waermsten Tageszeit".
+
+    "auto" nimmt die erste gefundene Wetter-Entity mit stuendlicher
+    Vorhersage (Met.no zuerst) und wechselt bei einem Ausfall zur naechsten.
+    Die uebrigen Optionen sind die gefundenen Wetter-Entities. Die Wahl
+    wird vom Planer gespeichert und bleibt nach einem Neustart erhalten.
+    """
+
+    _attr_translation_key = "dhw_weather_source"
+    _attr_icon = "mdi:weather-partly-cloudy"
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, coordinator, geraet: Geraet, planer) -> None:
+        super().__init__(coordinator, geraet)
+        self._planer = planer
+        self._ids("select", "dhw_weather_source")
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(self._planer.abonnieren(self.async_write_ha_state))
+
+    @property
+    def available(self) -> bool:
+        """Die Wahl ist unabhaengig von der Erreichbarkeit der Platine."""
+        return True
+
+    @property
+    def options(self) -> list[str]:
+        # Bei jedem Lesen neu, damit spaeter hinzugefuegte Wetter-Entities
+        # ohne Neustart erscheinen
+        return self._planer.quellen()
+
+    @property
+    def current_option(self) -> str:
+        return self._planer.wetterquelle
+
+    @property
+    def extra_state_attributes(self):
+        return {"genutzt": self._planer.wetter_entity}
+
+    async def async_select_option(self, option: str) -> None:
+        await self._planer.async_setze_quelle(option)

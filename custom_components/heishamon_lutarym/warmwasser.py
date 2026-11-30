@@ -1,17 +1,27 @@
 """Warmwasser zur waermsten Tageszeit laden.
 
-Einmal am Tag wird die Warmwasserladung zu der Stunde erzwungen, fuer die
-die Wettervorhersage die hoechste Aussentemperatur des Tages erwartet. Die
+Einmal je Bedarfszeit wird die Warmwasserladung zu der Stunde erzwungen,
+fuer die die Wettervorhersage die hoechste Aussentemperatur erwartet. Die
 Waermepumpe arbeitet dann mit dem besten Wirkungsgrad.
 
+Bedarfszeit: Warmwasser wird von "benoetigt ab" bis "benoetigt bis"
+gebraucht (Time-Entities am Geraet, Standard 18 bis 22 Uhr). Die Ladung
+muss zu "benoetigt ab" fertig sein. Gesucht wird deshalb nur zwischen dem
+Ende der vorigen Bedarfszeit ("benoetigt bis") und "benoetigt ab" minus
+der erwarteten Ladedauer. Die erwartete Ladedauer ist die maximale
+Warmwasser-Ladezeit der Waermepumpe (TOP159), hoechstens die eingestellte
+Hoechstdauer. Ohne TOP159 gilt die Hoechstdauer.
+
 Ablauf:
-1. Die stuendliche Vorhersage der gewaehlten Wetter-Entity wird alle
+1. Die stuendliche Vorhersage der gewaehlten Wetterquelle wird alle
    30 Minuten neu gelesen. Geplant wird die Stunde mit der hoechsten
-   Temperatur innerhalb des eingestellten Zeitfensters (Standard 11 bis
-   17 Uhr), damit der Abstand zwischen zwei Ladungen nicht zu gross wird. Ist heute schon erledigt oder
-   bleibt heute keine Stunde mehr, wird der naechste Tag geplant, sofern
-   die Vorhersage so weit reicht.
-2. Ist diese Stunde erreicht und heute noch nicht geladen, wird
+   Temperatur, die im Startfenster aus den Optionen (Standard 11 bis
+   17 Uhr) liegt und rechtzeitig vor "benoetigt ab" fertig wird. Liegt
+   keine Stunde des Startfensters in dieser Zeit, hat die Bedarfszeit
+   Vorrang und das Startfenster wird nicht beachtet. Ist die naechste
+   Bedarfszeit schon versorgt oder reicht die Zeit nicht mehr, wird die
+   darauf folgende geplant, sofern die Vorhersage so weit reicht.
+2. Ist diese Stunde erreicht und die Bedarfszeit noch nicht versorgt, wird
    SetForceDHW=1 gesendet. Vorher wird geprueft, ob der Betriebsmodus
    Warmwasser enthaelt (laut HeishaMon-Doku Voraussetzung) und ob der
    Speicher den Sollwert noch nicht erreicht hat.
@@ -23,12 +33,13 @@ Ablauf:
 """
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 import logging
 from typing import Any
 
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
@@ -65,6 +76,121 @@ AUS = "aus"
 FEHLER = "fehler_befehl"
 BEENDEN_FEHLT = "beenden_nicht_bestaetigt"
 
+ENDSTATUS = {
+    ERLEDIGT,
+    UEBERSPRUNGEN_VOLL,
+    UEBERSPRUNGEN_MODUS,
+    NICHT_ANGENOMMEN,
+    ABGEBROCHEN_DAUER,
+}
+
+# Standard der Bedarfszeit. Mit TOP159 = 60 min ist der spaeteste Start
+# 17 Uhr, das entspricht dem bisherigen Startfenster 11 bis 17 Uhr.
+STANDARD_BEDARF_AB = time(18, 0)
+STANDARD_BEDARF_BIS = time(22, 0)
+
+# Wetterquelle "automatisch": die erste gefundene Wetter-Entity, die eine
+# stuendliche Vorhersage liefert. Faellt sie aus, wird die naechste genutzt.
+QUELLE_AUTOMATISCH = "auto"
+# Bit fuer stuendliche Vorhersage (WeatherEntityFeature.FORECAST_HOURLY)
+STUENDLICH = 2
+
+
+def wetter_quellen(hass: HomeAssistant) -> list[str]:
+    """Wetter-Entities mit stuendlicher Vorhersage, Met.no zuerst.
+
+    Gelesen wird aus dem Entity-Register und aus den Zustaenden. So werden
+    auch Wetter-Integrationen gefunden, die nach dieser Integration starten.
+    """
+    register = er.async_get(hass)
+    merkmale: dict[str, tuple[int, str | None]] = {}
+    for eintrag in list(register.entities.values()):
+        if eintrag.domain != "weather" or eintrag.disabled_by is not None:
+            continue
+        merkmale[eintrag.entity_id] = (
+            int(eintrag.supported_features or 0),
+            eintrag.platform,
+        )
+    for zustand in hass.states.async_all("weather"):
+        try:
+            wert = int(zustand.attributes.get("supported_features") or 0)
+        except (TypeError, ValueError):
+            wert = 0
+        alt = merkmale.get(zustand.entity_id)
+        merkmale[zustand.entity_id] = (
+            wert or (alt[0] if alt else 0),
+            alt[1] if alt else None,
+        )
+    gefunden = [
+        (plattform != "met", entity_id)
+        for entity_id, (wert, plattform) in merkmale.items()
+        if wert & STUENDLICH
+    ]
+    return [entity_id for _, entity_id in sorted(gefunden)]
+
+
+def naechster_bedarf(jetzt: datetime, ab: time) -> datetime:
+    """Naechster Beginn der Bedarfszeit nach jetzt (Ortszeit)."""
+    lokal = dt_util.as_local(jetzt)
+    beginn = lokal.replace(
+        hour=ab.hour, minute=ab.minute, second=0, microsecond=0
+    )
+    if beginn <= lokal:
+        beginn = _tag_spaeter(beginn, 1)
+    return beginn
+
+
+def _tag_spaeter(zeit: datetime, tage: int) -> datetime:
+    """Gleiche Uhrzeit an einem anderen Tag, auch ueber eine Zeitumstellung."""
+    tag = zeit.date() + timedelta(days=tage)
+    return datetime.combine(tag, zeit.time(), tzinfo=dt_util.get_default_time_zone())
+
+
+def ladefenster(
+    bedarf: datetime, ab: time, bis: time, ladedauer: timedelta
+) -> tuple[datetime, datetime]:
+    """Fruehester und spaetester Start fuer die Bedarfszeit ab bedarf.
+
+    Fruehester Start ist das Ende der vorigen Bedarfszeit (benoetigt bis).
+    Spaetester Start ist benoetigt ab minus erwartete Ladedauer.
+    """
+    vorher_bis = datetime.combine(
+        bedarf.date(), bis, tzinfo=dt_util.get_default_time_zone()
+    )
+    if vorher_bis >= bedarf:
+        vorher_bis = _tag_spaeter(vorher_bis, -1)
+    return vorher_bis, bedarf - ladedauer
+
+
+def beste_stunde(
+    vorhersage: list[dict[str, Any]],
+    jetzt: datetime,
+    fruehestens: datetime,
+    spaetestens: datetime,
+    beginn: int = 0,
+    ende: int = 23,
+) -> tuple[datetime, float] | None:
+    """Waermste volle Stunde zwischen fruehestens und spaetestens.
+
+    Bevorzugt werden Stunden im Startfenster beginn bis ende. Liegt keine
+    davon in der Zeit, zaehlen alle Stunden der Zeit. Stunden vor der
+    aktuellen Stunde zaehlen nicht. Bei gleicher Temperatur gilt die
+    fruehere Stunde. Liefert Ortszeit.
+    """
+    stundenbeginn = dt_util.as_local(jetzt).replace(minute=0, second=0, microsecond=0)
+    im_fenster: tuple[datetime, float] | None = None
+    alle: tuple[datetime, float] | None = None
+    for zeit, temperatur in sorted(_eintraege(vorhersage), key=lambda e: e[0]):
+        if zeit < stundenbeginn or zeit < fruehestens or zeit > spaetestens:
+            continue
+        if alle is None or temperatur > alle[1]:
+            alle = (zeit, temperatur)
+        if beginn <= zeit.hour <= ende and (
+            im_fenster is None or temperatur > im_fenster[1]
+        ):
+            im_fenster = (zeit, temperatur)
+    return im_fenster or alle
+
 
 def _zahl(wert) -> float | None:
     if wert is None or isinstance(wert, bool):
@@ -95,33 +221,6 @@ def temperatur_um(vorhersage: list[dict[str, Any]], zeit: datetime) -> float | N
     return None
 
 
-def waermste_stunde(
-    vorhersage: list[dict[str, Any]],
-    jetzt: datetime,
-    tag: date | None = None,
-    beginn: int = 0,
-    ende: int = 23,
-) -> tuple[datetime, float] | None:
-    """Stunde mit der hoechsten Temperatur am angegebenen Tag (Standard heute).
-
-    Beruecksichtigt werden nur Stunden von beginn bis einschliesslich ende
-    (Zeitfenster fuer den Start). Fuer heute zaehlen nur Stunden ab der
-    aktuellen Stunde. Bei gleicher Temperatur gilt die fruehere Stunde.
-    Liefert Ortszeit.
-    """
-    heute = tag or dt_util.as_local(jetzt).date()
-    stundenbeginn = dt_util.as_local(jetzt).replace(minute=0, second=0, microsecond=0)
-    beste: tuple[datetime, float] | None = None
-    for zeit, temperatur in _eintraege(vorhersage):
-        if zeit.date() != heute or zeit < stundenbeginn:
-            continue
-        if not beginn <= zeit.hour <= ende:
-            continue
-        if beste is None or temperatur > beste[1]:
-            beste = (zeit, temperatur)
-    return beste
-
-
 class WarmwasserPlaner:
     """Plant und steuert die taegliche Warmwasserladung."""
 
@@ -131,7 +230,7 @@ class WarmwasserPlaner:
         entry_id: str,
         api,
         coordinator,
-        wetter_entity: str,
+        wetter_entity: str | None,
         hoechstdauer_minuten: int,
         fenster_beginn: int = 0,
         fenster_ende: int = 23,
@@ -139,7 +238,16 @@ class WarmwasserPlaner:
         self.hass = hass
         self._api = api
         self._coordinator = coordinator
-        self.wetter_entity = wetter_entity
+        # Wetter-Entity aus den Optionen (bis 1.7.x). Sie ist nur noch der
+        # Startwert der Auswahl "Wetterquelle".
+        self._wetter_option = wetter_entity or None
+        self.wetterquelle = wetter_entity or QUELLE_AUTOMATISCH
+        # Zuletzt erfolgreich genutzte Wetter-Entity
+        self.wetter_entity: str | None = wetter_entity or None
+        self.bedarf_ab: time = STANDARD_BEDARF_AB
+        self.bedarf_bis: time = STANDARD_BEDARF_BIS
+        # Beginn der Bedarfszeit, fuer die der aktuelle Plan gilt
+        self.ziel: datetime | None = None
         self.hoechstdauer = timedelta(minutes=hoechstdauer_minuten)
         # Zeitfenster fuer den Start, volle Stunden, ende einschliesslich
         self.fenster_beginn = fenster_beginn
@@ -156,7 +264,7 @@ class WarmwasserPlaner:
         self.geplant: datetime | None = None
         self.hoechsttemperatur: float | None = None
         self.status = AUS
-        # Tag, an dem die Ladung erledigt wurde (auch uebersprungen)
+        # Tag der Bedarfszeit, die versorgt ist (auch uebersprungen)
         self.letzte_ladung: date | None = None
         # Start der letzten tatsaechlich erzwungenen Ladung
         self.letzter_start: datetime | None = None
@@ -172,6 +280,23 @@ class WarmwasserPlaner:
         """Laedt den gespeicherten Zustand und startet die Zeitsteuerung."""
         gespeichert = await self._store.async_load() or {}
         self.aktiv = gespeichert.get("aktiv", True)
+        if gespeichert.get("wetterquelle"):
+            self.wetterquelle = gespeichert["wetterquelle"]
+        elif self._wetter_option is None:
+            # Erster Start ab 1.8.0 ohne Wetter-Entity in den Optionen: Die
+            # Funktion war bisher abgeschaltet und bleibt aus, bis der
+            # Schalter eingeschaltet wird.
+            self.aktiv = False
+        for schluessel, name in (("bedarf_ab", "bedarf_ab"), ("bedarf_bis", "bedarf_bis")):
+            if gespeichert.get(schluessel):
+                try:
+                    setattr(self, name, time.fromisoformat(gespeichert[schluessel]))
+                except ValueError:
+                    pass
+        if gespeichert.get("ziel"):
+            self.ziel = dt_util.parse_datetime(gespeichert["ziel"])
+            if self.ziel is not None:
+                self.ziel = dt_util.as_local(self.ziel)
         if gespeichert.get("letzte_ladung"):
             self.letzte_ladung = date.fromisoformat(gespeichert["letzte_ladung"])
         if gespeichert.get("letzter_start"):
@@ -183,10 +308,11 @@ class WarmwasserPlaner:
             self.hoechsttemperatur = gespeichert.get("hoechsttemperatur")
             if self.geplant is not None:
                 self.geplant = dt_util.as_local(self.geplant)
-                if not self.fenster_beginn <= self.geplant.hour <= self.fenster_ende:
-                    # Zeitfenster wurde geaendert: neu planen
+                if not self._plan_passt(self.geplant, self.ziel):
+                    # Zeitfenster, Bedarfszeit oder Ladedauer geaendert: neu planen
                     self.geplant = None
                     self.hoechsttemperatur = None
+                    self.ziel = None
                 else:
                     self.status = GEPLANT
         if gespeichert.get("gestartet"):
@@ -235,14 +361,94 @@ class WarmwasserPlaner:
                 "ende_status": self.ende_status,
                 "geplant": self.geplant.isoformat() if self.geplant else None,
                 "hoechsttemperatur": self.hoechsttemperatur,
+                "ziel": self.ziel.isoformat() if self.ziel else None,
+                "wetterquelle": self.wetterquelle,
+                "bedarf_ab": self.bedarf_ab.isoformat(),
+                "bedarf_bis": self.bedarf_bis.isoformat(),
             }
         )
 
     async def async_setze_aktiv(self, aktiv: bool) -> None:
         """Schaltet die Funktion ein oder aus. Eine laufende Ladung wird beendet."""
         self.aktiv = aktiv
+        if aktiv:
+            # Sofort planen, nicht erst beim naechsten Lesen der Vorhersage
+            self._letzte_vorhersage = None
         if not aktiv and self.gestartet is not None:
             await self._beenden(AUS)
+        await self._speichern()
+        await self.async_pruefen()
+
+    # ------------------------------------------------ Bedarfszeit, Quelle
+
+    def ladedauer(self) -> timedelta:
+        """Erwartete Dauer einer Ladung fuer den spaetesten Start.
+
+        Die maximale Warmwasser-Ladezeit der Waermepumpe (TOP159) ist die
+        laengste moegliche Ladung, danach bricht sie selbst ab. Die
+        Hoechstdauer der Integration begrenzt zusaetzlich.
+        """
+        top159 = _zahl((self._coordinator.data or {}).get("TOP159"))
+        if top159 is not None and top159 > 0:
+            return min(timedelta(minutes=top159), self.hoechstdauer)
+        return self.hoechstdauer
+
+    def _ziel_fuer(self, jetzt: datetime) -> datetime:
+        """Beginn der naechsten Bedarfszeit, die noch nicht versorgt ist."""
+        ziel = naechster_bedarf(jetzt, self.bedarf_ab)
+        if self.letzte_ladung == ziel.date():
+            ziel = _tag_spaeter(ziel, 1)
+        return ziel
+
+    def _plan_passt(self, plan: datetime | None, ziel: datetime | None) -> bool:
+        """Liegt der Plan im Ladefenster seiner Bedarfszeit und im Startfenster?"""
+        if plan is None or ziel is None or ziel.time() != self.bedarf_ab:
+            return False
+        fruehestens, spaetestens = ladefenster(
+            ziel, self.bedarf_ab, self.bedarf_bis, self.ladedauer()
+        )
+        if not fruehestens <= plan <= spaetestens:
+            return False
+        if self.fenster_beginn <= plan.hour <= self.fenster_ende:
+            return True
+        # Ausserhalb des Startfensters nur, wenn keine Stunde davon passt
+        stunde = fruehestens.replace(minute=0, second=0, microsecond=0)
+        while stunde <= spaetestens:
+            if stunde >= fruehestens and self.fenster_beginn <= stunde.hour <= self.fenster_ende:
+                return False
+            stunde += timedelta(hours=1)
+        return True
+
+    def quellen(self) -> list[str]:
+        """Waehlbare Wetterquellen: automatisch und alle gefundenen."""
+        liste = [QUELLE_AUTOMATISCH, *wetter_quellen(self.hass)]
+        if self.wetterquelle not in liste:
+            liste.append(self.wetterquelle)
+        return liste
+
+    async def async_setze_bedarf(
+        self, ab: time | None = None, bis: time | None = None
+    ) -> None:
+        """Aendert die Bedarfszeit und plant neu."""
+        if ab is not None:
+            self.bedarf_ab = ab.replace(second=0, microsecond=0, tzinfo=None)
+        if bis is not None:
+            self.bedarf_bis = bis.replace(second=0, microsecond=0, tzinfo=None)
+        await self._neu_planen()
+
+    async def async_setze_quelle(self, quelle: str) -> None:
+        """Aendert die Wetterquelle und plant neu."""
+        self.wetterquelle = quelle
+        if quelle != QUELLE_AUTOMATISCH:
+            self.wetter_entity = quelle
+        await self._neu_planen()
+
+    async def _neu_planen(self) -> None:
+        if self.gestartet is None:
+            self.geplant = None
+            self.hoechsttemperatur = None
+            self.ziel = None
+        self._letzte_vorhersage = None
         await self._speichern()
         await self.async_pruefen()
 
@@ -292,75 +498,110 @@ class WarmwasserPlaner:
         if (
             self._letzte_vorhersage is None
             or jetzt - self._letzte_vorhersage >= VORHERSAGE_TAKT
-            or (self.geplant is not None and self.geplant.date() < jetzt.date())
-            # Nach der heutigen Ladung sofort auf morgen umplanen
-            or (
-                self.letzte_ladung == jetzt.date()
-                and self.geplant is not None
-                and self.geplant.date() == jetzt.date()
-            )
+            # Bedarfszeit begonnen oder schon versorgt: sofort weiter planen
+            or (self.geplant is not None and self._ziel_veraltet(jetzt))
         ):
             await self._vorhersage_lesen(jetzt)
 
         await self._faellig_starten(jetzt)
 
+    def _ziel_veraltet(self, jetzt: datetime) -> bool:
+        """Gilt der Plan fuer eine begonnene oder schon versorgte Bedarfszeit?"""
+        return (
+            self.ziel is None
+            or jetzt >= self.ziel
+            or self.letzte_ladung == self.ziel.date()
+        )
+
     async def _faellig_starten(self, jetzt: datetime) -> bool:
-        """Startet die Ladung, wenn die geplante Zeit heute erreicht ist."""
+        """Startet die Ladung, wenn die geplante Zeit erreicht ist.
+
+        Gestartet wird nur, solange die Bedarfszeit noch nicht begonnen hat.
+        """
         if (
             self.geplant is None
-            or self.letzte_ladung == jetzt.date()
-            or self.geplant.date() != jetzt.date()
+            or self._ziel_veraltet(jetzt)
             or jetzt < self.geplant
         ):
             return False
         await self._starten(jetzt)
         return True
 
+    async def _vorhersage_holen(self) -> list[dict[str, Any]] | None:
+        """Stuendliche Vorhersage der gewaehlten Quelle, None bei Ausfall."""
+        if self.wetterquelle == QUELLE_AUTOMATISCH:
+            kandidaten = wetter_quellen(self.hass)
+            if self.wetter_entity in kandidaten:
+                # Die zuletzt funktionierende Quelle zuerst, damit die
+                # Temperaturen beim Umplanen vergleichbar bleiben
+                kandidaten.remove(self.wetter_entity)
+                kandidaten.insert(0, self.wetter_entity)
+        else:
+            kandidaten = [self.wetterquelle]
+        for entity_id in kandidaten:
+            try:
+                antwort = await self.hass.services.async_call(
+                    "weather",
+                    "get_forecasts",
+                    {"entity_id": entity_id, "type": "hourly"},
+                    blocking=True,
+                    return_response=True,
+                )
+                vorhersage = antwort[entity_id]["forecast"]
+            except (HomeAssistantError, KeyError, TypeError) as err:
+                _LOGGER.warning(
+                    "Stuendliche Vorhersage von %s nicht lesbar: %s", entity_id, err
+                )
+                continue
+            if not vorhersage:
+                _LOGGER.warning("Stuendliche Vorhersage von %s ist leer", entity_id)
+                continue
+            self.wetter_entity = entity_id
+            return vorhersage
+        if not kandidaten:
+            _LOGGER.warning("Keine Wetter-Entity mit stuendlicher Vorhersage gefunden")
+        return None
+
     async def _vorhersage_lesen(self, jetzt: datetime) -> None:
         self._letzte_vorhersage = jetzt
-        try:
-            antwort = await self.hass.services.async_call(
-                "weather",
-                "get_forecasts",
-                {"entity_id": self.wetter_entity, "type": "hourly"},
-                blocking=True,
-                return_response=True,
-            )
-            vorhersage = antwort[self.wetter_entity]["forecast"]
-        except (HomeAssistantError, KeyError, TypeError) as err:
-            _LOGGER.warning(
-                "Stuendliche Vorhersage von %s nicht lesbar: %s", self.wetter_entity, err
-            )
+        vorhersage = await self._vorhersage_holen()
+        if vorhersage is None:
             # Einen gueltigen Plan wegen eines Aussetzers nicht verwerfen
-            if self.geplant is None or self.geplant.date() < jetzt.date():
+            if self.geplant is None or self._ziel_veraltet(jetzt):
                 self.geplant = None
                 self.hoechsttemperatur = None
-                if self.letzte_ladung != jetzt.date():
-                    self.status = KEINE_VORHERSAGE
+                self.ziel = None
+                self.status = KEINE_VORHERSAGE
             return
-        heute = jetzt.date()
+        ladedauer = self.ladedauer()
         beste = None
-        if self.letzte_ladung != heute:
-            beste = waermste_stunde(
-                vorhersage, jetzt, None, self.fenster_beginn, self.fenster_ende
+        ziel = self._ziel_fuer(jetzt)
+        # Naechste Bedarfszeit, und wenn die Zeit dafuer nicht mehr reicht,
+        # die darauf folgende
+        for _ in range(2):
+            fruehestens, spaetestens = ladefenster(
+                ziel, self.bedarf_ab, self.bedarf_bis, ladedauer
             )
-        if beste is None:
-            # Heute erledigt oder Zeitfenster vorbei: morgen planen
-            beste = waermste_stunde(
+            beste = beste_stunde(
                 vorhersage,
                 jetzt,
-                heute + timedelta(days=1),
+                fruehestens,
+                spaetestens,
                 self.fenster_beginn,
                 self.fenster_ende,
             )
+            if beste is not None or spaetestens >= jetzt:
+                break
+            ziel = _tag_spaeter(ziel, 1)
         if beste is None:
-            # Vorhersage reicht nicht bis morgen
+            # Vorhersage reicht nicht weit genug oder keine Stunde passt
             self.geplant = None
             self.hoechsttemperatur = None
+            self.ziel = None
             await self._speichern()
             return
         alt = self.geplant
-        if alt is not None and alt.date() == beste[0].date() and alt >= jetzt:
+        if alt is not None and self.ziel == ziel and alt >= jetzt:
             if alt - jetzt <= FESTGELEGT_VOR:
                 # Kurz vor dem Start: Plan bleibt fest
                 return
@@ -373,13 +614,19 @@ class WarmwasserPlaner:
                 self.hoechsttemperatur = alt_temperatur
                 return
         self.geplant, self.hoechsttemperatur = beste
+        self.ziel = ziel
         await self._speichern()
-        if self.letzte_ladung != heute:
+        # Das Ergebnis der letzten Ladung bleibt bis zum Ende ihres Tages sichtbar
+        if not (
+            self.status in ENDSTATUS
+            and self.letzte_ladung is not None
+            and self.letzte_ladung >= jetzt.date()
+        ):
             self.status = GEPLANT
 
     async def _starten(self, jetzt: datetime) -> None:
         data = self._coordinator.data or {}
-        heute = jetzt.date()
+        heute = self.ziel.date()
         modus = _zahl(data.get("TOP4"))
         if modus is None or int(modus) not in MODI_MIT_WARMWASSER:
             # Laut HeishaMon-Doku wirkt SetForceDHW nur mit Warmwasser im Modus

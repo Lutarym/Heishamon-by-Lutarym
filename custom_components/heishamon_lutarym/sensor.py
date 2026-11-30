@@ -392,6 +392,8 @@ class HeishamonWarmwasserSensor(HeishamonEntity, SensorEntity):
             "gestartet": p.gestartet.isoformat() if p.gestartet else None,
             "hoechstdauer_min": int(p.hoechstdauer.total_seconds() // 60),
             "wetter_entity": p.wetter_entity,
+            "benoetigt_ab": p.ziel.isoformat() if p.ziel else None,
+            "erwartete_ladedauer_min": int(p.ladedauer().total_seconds() // 60),
         }
 
 

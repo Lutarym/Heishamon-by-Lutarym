@@ -4,7 +4,7 @@
 
 Home Assistant integration for Panasonic Aquarea heat pumps through HeishaMon, without MQTT, straight over the HTTP interface.
 
-Version 1.7.0
+Version 1.8.0
 
 ## What the integration does
 
@@ -40,9 +40,8 @@ Add the project as a Custom Repository with category **Integration**, then insta
 | Steady readings | smooths the jitter of integer temperature values |
 | Required repetitions | how often a new value must be confirmed, 2 to 20 |
 | External power meter | optional, power sensor for the heat pump only, for example a Shelly |
-| Weather entity | optional, for "Hot water at the warmest time of day", can only be set through "Configure" |
 | Maximum charge duration | for the forced hot water charge, minutes, default 120, range 15 to 240 |
-| Earliest and latest start | time window for the start of the hot water charge, full hours, default 11 to 17, the latest hour still counts |
+| Earliest and latest start | time window for the start of the hot water charge, full hours, default 11 to 17, the latest hour still counts. If it does not fit the time of need, the time of need takes priority |
 
 Interval, control mode, steady readings and power meter can be changed later through "Configure". Address, username and password through "Reconfigure". If the address changes, device, entities and history are kept.
 
@@ -243,9 +242,9 @@ Terms:
 - Charge: the three way valve is on hot water. Interruptions shorter than 10 minutes (for example defrosting) count as one charge.
 - Full charge: the tank temperature reaches the setpoint.
 - Hold time: from the end of a full charge until the next regular charge (not a forced charge). If the next charge is a forced one, the period is not counted, because the heat pump would not have recharged yet by itself.
-- Consumption: drop of the tank temperature outside of charges. The first hour after a charge does not count, the tank is still mixing then.
+- Consumption: drop of the tank temperature outside of charges. The first hour after a charge does not count, the tank is still mixing then. Only a drop below the lowest value since the last charge counts. If the sensor just jumps back and forth between two values (for example 55 and 56 °C), this does not count as consumption.
 
-Optimal charge time: the charge should be finished shortly before the main consumption of that weekday, independent of the outdoor temperature. Main consumption are the two consecutive hours with the highest average consumption on that weekday. Charge start = start of the main consumption minus the typical charge duration (median of the full charges), rounded down to 15 minutes. At least 2 evaluated days of that weekday and 1 K of consumption are needed, otherwise the value is unknown. The attribute `verbrauch_k_je_stunde` shows the average consumption per hour in Kelvin. The daily charge is not changed by this, the value is for display only.
+Optimal charge time: the charge should be finished shortly before the main consumption of that weekday, independent of the outdoor temperature. Main consumption are the two consecutive hours with the highest average consumption on that weekday. Charge start = start of the main consumption minus the typical charge duration (median of the full charges), rounded down to 15 minutes. At least 3 evaluated days of that weekday and 1 K of consumption are needed, otherwise the value is unknown. The attribute `verbrauch_k_je_stunde` shows the average consumption per hour in Kelvin. The daily charge is not changed by this, the value is for display only.
 
 ## Firmware update check
 
@@ -260,12 +259,14 @@ The entity "Firmware" (`update.heishamon_<IP>_firmware`) shows the installed Hei
 
 Optional. Often the hot water lasts 24 hours or longer, and the heat pump recharges it at a cold time, for example at night. This function forces the charge once a day at the hour with the highest outdoor temperature. The heat pump then works with a better efficiency.
 
-Setup: under "Configure" choose a weather entity with an hourly forecast. The integration detects existing weather entities with an hourly forecast, lists them in the dialog and suggests one, Met.no preferred. If none is found, first add a weather integration, for example "Meteorologisk institutt (Met.no)", which uses the location of Home Assistant. Only works with control (read only off).
+Setup: on the device set the select "Weather source" and the times "Hot water needed from" and "Hot water needed until", then turn on the switch "Hot water at the warmest time of day". The select shows all weather entities with an hourly forecast, for example the Met.no entity Home Assistant creates during onboarding or an external one such as Open-Meteo. "Automatic" uses the first one found, Met.no preferred, and falls back to the next one if a source delivers no forecast. If none is found, first add a weather integration, for example "Meteorologisk institutt (Met.no)", which uses the location of Home Assistant. A weather entity chosen under "Configure" up to version 1.7 is taken over. Only works with control (read only off).
+
+Time of need: hot water is needed from "needed from" until "needed until", default 18:00 to 22:00. The charge is finished by "needed from" and never runs during the time of need. The search therefore only covers the time between "needed until" (end of the previous time of need) and "needed from" minus the expected charge time. The expected charge time is the maximum hot water heat up time of the heat pump (TOP159, from HeishaMon 4.3.0), at most the configured maximum duration. Without TOP159 the maximum duration is used. Example: needed from 18:00, TOP159 60 minutes, latest start 17:00. If "needed from" is in the morning, for example 6:00 to 22:00, the charge runs overnight, at the warmest hour between 22:00 and 5:00.
 
 How it works:
 
-1. Every 30 minutes the hourly forecast is read. Planned is the hour with the highest temperature within the time window (default 11 to 17), from now on. This keeps the gap between two charges about the same, even if the warmest hour of a day is late in the evening. If two hours have the same temperature, the earlier one counts. Once today's charge is done, or the time window of today has passed, the next day is planned, if the forecast reaches that far. The plan only moves to another hour if that hour is forecast at least 0.5 °C warmer. From 60 minutes before the planned start the plan is fixed.
-2. At the planned hour "Force hot water" (`SetForceDHW`) is switched on, once a day. Before that it is checked:
+1. Every 30 minutes the hourly forecast is read. Planned is the hour with the highest temperature, from now on, that lies within the start time window (default 11 to 17) and finishes in time before "needed from". If no hour of the time window lies in that period, the time of need takes priority and the time window is ignored. If two hours have the same temperature, the earlier one counts. Once the next time of need is already covered, or there is not enough time left, the one after it is planned, if the forecast reaches that far. The plan only moves to another hour if that hour is forecast at least 0.5 °C warmer. From 60 minutes before the planned start the plan is fixed.
+2. At the planned hour "Force hot water" (`SetForceDHW`) is switched on, once per time of need. Before that it is checked:
    - Does the operating mode include hot water? According to the HeishaMon documentation forcing only works then. If not, the day is skipped.
    - Is the tank below its setpoint? If not, the day is skipped.
 3. The heat pump ends the forcing by itself once the tank reaches its switch off temperature. According to the Panasonic service manual this is, without backup heater, setpoint + 1 °C for 20 seconds. The integration does not interrupt the charge. It only switches forcing off when the maximum charge duration has passed or the switch is turned off. The charge only counts as ended once the heat pump reports forcing as off. Until then the off command is repeated every 3 minutes.
@@ -276,7 +277,10 @@ Entities:
 | Entity | Meaning |
 |---|---|
 | Switch "Hot water at the warmest time of day" | switches the function on or off. Off ends a running charge. Kept after a restart |
-| Sensor "Planned hot water charge" | planned date and time, after today's charge already the one for tomorrow. Attributes: status, highest temperature, day done, start, maximum duration, weather entity |
+| Sensor "Planned hot water charge" | planned date and time, after the charge already the one for the next time of need. Attributes: status, highest temperature, day done, start, maximum duration, weather entity used, needed from (date and time), expected charge time |
+| Time "Hot water needed from" | from then on the tank must be charged. Default 18:00. Kept after a restart |
+| Time "Hot water needed until" | until then hot water is needed, no charge in between. Default 22:00. Kept after a restart |
+| Select "Weather source" | "Automatic" or a weather entity with an hourly forecast. Attribute: genutzt (used). Kept after a restart |
 | Sensor "Last hot water charge" | date and time of the start of the last forced charge. Kept after a restart |
 
 Values of the attribute `status`: `geplant` (planned), `laeuft` (running), `erledigt` (done), `uebersprungen_speicher_voll` (tank full), `uebersprungen_modus_ohne_warmwasser` (mode without hot water), `nicht_angenommen` (not accepted), `beendet_hoechstdauer` (maximum duration reached), `keine_vorhersage` (no forecast), `aus` (off), `fehler_befehl` (command failed, retried every minute), `beenden_nicht_bestaetigt` (heat pump still reports forcing after the off command, repeated every 3 minutes).

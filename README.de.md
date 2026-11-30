@@ -4,7 +4,7 @@
 
 Home Assistant Integration für Panasonic Aquarea Wärmepumpen über HeishaMon, ohne MQTT, direkt über die HTTP-Schnittstelle.
 
-Version 1.8.0
+Version 1.9.0
 
 ## Was die Integration macht
 
@@ -42,6 +42,7 @@ Als eigenes Repository (Custom Repository) mit der Kategorie **Integration** hin
 | Externer Strommesser | optional, Leistungssensor nur für die Wärmepumpe, etwa ein Shelly |
 | Höchstdauer der Ladung | für die erzwungene Warmwasserladung, Minuten, Standard 120, Bereich 15 bis 240 |
 | Frühester und spätester Start | Zeitfenster für den Start der Warmwasserladung, volle Stunden, Standard 11 bis 17 Uhr, die späteste Stunde zählt noch mit. Passt es nicht zur Bedarfszeit, hat die Bedarfszeit Vorrang |
+| SG-Ready Kontakt 1 und 2 | optional, zwei Entities (Schalter, Binärsensor oder Helfer), die die SG-Ready-Kontakte des Wechselrichters oder Energiemanagers abbilden, an = geschlossen. Beide wählen oder beide leer lassen, siehe Abschnitt SG-Ready |
 
 Takt, Steuerbarkeit, Beruhigung und Strommesser lassen sich später über "Konfigurieren" ändern. Adresse, Benutzer und Passwort über "Neu konfigurieren". Ändert sich die Adresse, bleiben Gerät, Entities und Verlauf erhalten.
 
@@ -283,9 +284,58 @@ Entities:
 | Auswahl „Wetterquelle“ | „Automatisch“ oder eine Wetter-Entity mit stündlicher Vorhersage. Attribut: genutzt. Bleibt nach einem Neustart erhalten |
 | Sensor „Letzte Warmwasserladung“ | Datum und Uhrzeit des Starts der letzten erzwungenen Ladung. Bleibt nach einem Neustart erhalten |
 
-Werte des Attributs `status`: `geplant`, `laeuft`, `erledigt`, `uebersprungen_speicher_voll`, `uebersprungen_modus_ohne_warmwasser`, `nicht_angenommen`, `beendet_hoechstdauer`, `keine_vorhersage`, `aus`, `fehler_befehl` (Befehl fehlgeschlagen, wird jede Minute wiederholt), `beenden_nicht_bestaetigt` (Wärmepumpe meldet nach dem Aus-Befehl weiter Erzwingen, wird alle 3 Minuten wiederholt).
+Schalter, Zeiten und Wetterquelle stehen auf der Geräteseite im Bereich „Konfiguration“, ebenso die Auswahl „COP Quelle“. Den Namen dieses Bereichs legt Home Assistant fest, die Integration kann ihn nicht ändern.
+
+Werte des Attributs `status`: `geplant`, `laeuft`, `erledigt`, `uebersprungen_speicher_voll`, `uebersprungen_modus_ohne_warmwasser`, `nicht_angenommen`, `beendet_hoechstdauer`, `keine_vorhersage`, `aus`, `fehler_befehl` (Befehl fehlgeschlagen, wird jede Minute wiederholt), `beenden_nicht_bestaetigt` (Wärmepumpe meldet nach dem Aus-Befehl weiter Erzwingen, wird alle 3 Minuten wiederholt). Ab 1.9.0 zusätzlich: `uebersprungen_sg_ready_geladen` (Speicher war bei SG-Ready-Überschuss schon voll), `wartet_sg_ready_sperre` (SG-Ready meldet Sperre, Start sobald sie endet), `wartet_sterilisation` (Legionellenschutz läuft gerade).
 
 Hinweis: Die HeishaMon-Doku sagt nicht, ob die Wärmepumpe beim Erzwingen von Warmwasser den Heizstab nutzt. Bitte an der eigenen Anlage prüfen. Deshalb wird das Ende der Ladung überwacht und durch die Höchstdauer begrenzt.
+
+## SG-Ready
+
+Optional. Viele Wechselrichter und Energiemanager steuern die Wärmepumpe über die zwei SG-Ready-Kontakte. Bei einer echten Optional-Platine meldet HeishaMon diesen Zustand nicht. Die Integration liest ihn deshalb aus zwei Entities, die unter „Konfigurieren“ gewählt werden („SG-Ready Kontakt 1“ und „SG-Ready Kontakt 2“). Geeignet sind Schalter, Binärsensoren und Helfer, an = Kontakt geschlossen. Bleiben beide Felder leer, ist die Funktion aus.
+
+| Kontakt 1 | Kontakt 2 | Zustand |
+|---|---|---|
+| an | aus | 1 Sperre |
+| aus | aus | 2 Normalbetrieb |
+| aus | an | 3 Einschaltempfehlung (PV-Überschuss) |
+| an | an | 4 Anlaufbefehl |
+
+Zuordnung laut SMA (Konfiguration der SG-Ready-Schnittstelle) und E3/DC (SG-Ready-Dokumentation). Benennt ein Gerät die Kontakte andersherum, die zwei Felder tauschen.
+
+Wirkung auf „Warmwasser zur wärmsten Tageszeit“:
+
+- Meldet SG-Ready zur geplanten Zeit Zustand 1 (Sperre), wartet die Ladung und startet, sobald die Sperre endet. Hat die Bedarfszeit bis dahin schon begonnen, entfällt sie.
+- Hat der Speicher seit dem Ende der vorigen Bedarfszeit bei Zustand 3 oder 4 den Sollwert erreicht, entfällt die geplante Ladung (Status `uebersprungen_sg_ready_geladen`).
+
+Die Integration schaltet nichts an den SG-Ready-Kontakten, sie liest sie nur.
+
+| Entity | Bedeutung |
+|---|---|
+| Sensor „SG-Ready Zustand“ | Sperre, Normalbetrieb, Einschaltempfehlung (Überschuss) oder Anlaufbefehl. Nur vorhanden, wenn beide Kontakte gewählt sind. Attribute: Zustand als Zahl 1 bis 4, beide Kontakt-Entities |
+
+## Legionellenschutz automatisch
+
+Optional und ab Werk aus. Die meisten Wärmepumpen haben ein eigenes Legionellenprogramm mit Wochenplan. Diese Funktion startet das Programm der Wärmepumpe stattdessen zur wärmsten Zeit. Für Ein- und Zweifamilienhäuser gibt es in Deutschland keine festen Vorschriften, das Umweltbundesamt empfiehlt, den Speicher dauerhaft auf mindestens 55 bis 60 °C zu halten. Funktioniert nur mit Steuerung (Nur lesen aus) und nutzt die Wetterquelle von „Warmwasser zur wärmsten Tageszeit“.
+
+Ablauf:
+
+1. Fällig ist die Sterilisation „Legionellenschutz Abstand“ Tage nach der letzten, beim ersten Mal nach dem Einschalten. Standard 7 Tage, Bereich 1 bis 30.
+2. Alle 30 Minuten wird geplant: zuerst der wärmste Tag von heute (frühestens dem Tag nach der letzten Sterilisation) bis zum Fälligkeitstag, dann an diesem Tag die wärmste Stunde. Für Tage, die die stündliche Vorhersage abdeckt, zählt die höchste Stundentemperatur, für spätere Tage die Höchsttemperatur der Tagesvorhersage. Solange die Stunden des gewählten Tages noch nicht vorhergesagt sind, gilt vorläufig 14 Uhr. Umgeplant wird erst ab 0,5 °C Unterschied, ab 60 Minuten vor dem Start steht der Plan fest.
+3. Ohne Wettervorhersage läuft die Sterilisation am Fälligkeitstag um 14 Uhr.
+4. Zur geplanten Stunde wird „Sterilisation erzwingen“ (`SetForceSterilization`) eingeschaltet. Temperatur und Haltezeit kommen aus den Einstellungen der Wärmepumpe (TOP70, TOP71), die Integration setzt keine Temperatur. Vorher wird geprüft, ob der Betriebsmodus Warmwasser enthält. Wenn nicht, folgt der nächste Versuch frühestens am nächsten Tag.
+5. Gewartet wird, solange eine erzwungene Warmwasserladung läuft oder SG-Ready Zustand 1 (Sperre) meldet. Umgekehrt wartet die Warmwasserladung, solange die Sterilisation läuft.
+6. Fertig ist die Sterilisation, wenn die Wärmepumpe TOP69 wieder als 0 meldet. Läuft sie länger als die Höchstdauer der Warmwasserladung plus Haltezeit, wird sie beendet. Meldet die Wärmepumpe den Start nicht innerhalb von 3 Minuten, folgt der nächste Versuch frühestens am nächsten Tag.
+
+Laut einer Panasonic-Installationsanleitung (H- und J-Serie) nutzt die Sterilisation bei Bedarf den Heizstab. Was bei abgeschaltetem Heizstab passiert, ist nicht dokumentiert. Die erreichte Temperatur steht deshalb im Sensor.
+
+| Entity | Bedeutung |
+|---|---|
+| Schalter „Legionellenschutz automatisch“ | schaltet die Funktion ein oder aus, ab Werk aus. Aus beendet eine laufende Sterilisation |
+| Zahl „Legionellenschutz Abstand“ | Tage zwischen zwei Sterilisationen, Standard 7 |
+| Sensor „Geplanter Legionellenschutz“ | geplantes Datum und Uhrzeit. Attribute: Status, vorläufig, vorhergesagte Temperatur, fällig am, Abstand, letzte Sterilisation, erreichte Temperatur, letztes Ergebnis, Start, Sterilisationstemperatur und Haltezeit der Wärmepumpe, genutzte Wetter-Entity |
+
+Werte des Attributs `status`: `aus`, `geplant`, `geplant_ohne_vorhersage`, `laeuft`, `erledigt`, `beendet_hoechstdauer`, `nicht_angenommen`, `uebersprungen_modus_ohne_warmwasser`, `wartet_warmwasserladung`, `wartet_sg_ready_sperre`, `fehler_befehl`, `beenden_nicht_bestaetigt`.
 
 ## Bekannte Einschränkungen
 
@@ -295,6 +345,7 @@ Hinweis: Die HeishaMon-Doku sagt nicht, ob die Wärmepumpe beim Erzwingen von Wa
 - Die Optional-Platine-Befehle und die SmartGrid-Zuordnung sind nach der HeishaMon-Doku gebaut, aber nicht an einer Wärmepumpe getestet.
 - Die Übersetzungen ins Französische und Japanische sind nicht von Muttersprachlern geprüft.
 - „Warmwasser zur wärmsten Tageszeit“ ist mit simulierten Daten getestet, noch nicht an einer Wärmepumpe.
+- SG-Ready und „Legionellenschutz automatisch“ sind mit simulierten Daten getestet, noch nicht an einer Wärmepumpe.
 
 ## Lizenz
 

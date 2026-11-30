@@ -12,6 +12,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_UNIT_OF_MEASUREMENT
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import (
@@ -36,6 +37,7 @@ from .cop import (
     verdichter_laeuft,
 )
 from .entity import Geraet, HeishamonEntity
+from .sgready import NAMEN as SG_NAMEN
 
 
 # Betriebsart -> Kennung in unique_id, entity_id und Uebersetzung
@@ -118,6 +120,14 @@ async def async_setup_entry(
         entities.append(
             HeishamonWarmwasserLetzteSensor(coordinator, geraet, data["warmwasser"])
         )
+
+    if data.get("legionellen") is not None:
+        entities.append(
+            HeishamonLegionellenSensor(coordinator, geraet, data["legionellen"])
+        )
+
+    if data.get("sg_ready") is not None:
+        entities.append(HeishamonSgReadySensor(coordinator, geraet, data["sg_ready"]))
 
     for betriebsart, kennung in COP_KENNUNG.items():
         entities.append(
@@ -420,6 +430,92 @@ class HeishamonWarmwasserLetzteSensor(HeishamonEntity, SensorEntity):
     @property
     def native_value(self):
         return self._planer.letzter_start
+
+
+class HeishamonLegionellenSensor(HeishamonEntity, SensorEntity):
+    """Naechste geplante Sterilisation, dazu die letzte mit erreichter Temperatur."""
+
+    _attr_translation_key = "legionella_planned"
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_icon = "mdi:bacteria-outline"
+
+    def __init__(self, coordinator, geraet: Geraet, planer) -> None:
+        super().__init__(coordinator, geraet)
+        self._planer = planer
+        self._ids("sensor", "legionella_planned")
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(self._planer.abonnieren(self.async_write_ha_state))
+
+    @property
+    def available(self) -> bool:
+        return True
+
+    @property
+    def native_value(self):
+        return self._planer.geplant
+
+    @property
+    def extra_state_attributes(self):
+        p = self._planer
+        werte = self.coordinator.data or {}
+        return {
+            "status": p.status,
+            "vorlaeufig": p.vorlaeufig,
+            "vorhergesagte_temperatur": p.temperatur,
+            "faellig_am": p.faellig_am().isoformat() if p.aktiv else None,
+            "abstand_tage": p.tage,
+            "letzte_sterilisation": p.letzte.isoformat() if p.letzte else None,
+            "erreichte_temperatur": p.erreicht,
+            "letztes_ergebnis": p.ergebnis,
+            "gestartet": p.gestartet.isoformat() if p.gestartet else None,
+            "sterilisationstemperatur": werte.get("TOP70"),
+            "haltezeit_min": werte.get("TOP71"),
+            "wetter_entity": p._warmwasser.wetter_entity if p._warmwasser else None,
+        }
+
+
+class HeishamonSgReadySensor(HeishamonEntity, SensorEntity):
+    """SG-Ready-Zustand aus den zwei gewaehlten Kontakt-Entities."""
+
+    _attr_translation_key = "sg_ready_state"
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = list(SG_NAMEN.values())
+    _attr_icon = "mdi:solar-power-variant"
+
+    def __init__(self, coordinator, geraet: Geraet, sg) -> None:
+        super().__init__(coordinator, geraet)
+        self._sg = sg
+        self._ids("sensor", "sg_ready_state")
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+
+        @callback
+        def _geaendert(_event) -> None:
+            self.async_write_ha_state()
+
+        self.async_on_remove(
+            async_track_state_change_event(self.hass, self._sg.entities, _geaendert)
+        )
+
+    @property
+    def available(self) -> bool:
+        return self._sg.zustand() is not None
+
+    @property
+    def native_value(self):
+        zustand = self._sg.zustand()
+        return SG_NAMEN.get(zustand) if zustand is not None else None
+
+    @property
+    def extra_state_attributes(self):
+        return {
+            "zustand": self._sg.zustand(),
+            "kontakt_1": self._sg.kontakt_1,
+            "kontakt_2": self._sg.kontakt_2,
+        }
 
 
 # Schluessel: (Wert, Einheit, Geraeteklasse, Symbol, Attribute)

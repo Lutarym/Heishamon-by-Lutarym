@@ -772,6 +772,18 @@
       },
       "top198": {
         "name": "TOP198 Model type (standard, T-CAP)"
+      },
+      "legionella_planned": {
+        "name": "Planned legionella protection"
+      },
+      "sg_ready_state": {
+        "name": "SG Ready state",
+        "state": {
+          "blocked": "Blocked",
+          "normal": "Normal operation",
+          "recommended": "Switch-on recommendation (surplus)",
+          "ordered": "Start command"
+        }
       }
     },
     "number": {
@@ -918,6 +930,9 @@
       },
       "top159": {
         "name": "TOP159 DHW heat-up max time"
+      },
+      "legionella_interval": {
+        "name": "Legionella protection interval"
       }
     },
     "switch": {
@@ -983,6 +998,9 @@
       },
       "setquietmodeschedule": {
         "name": "Quiet mode schedule"
+      },
+      "legionella_auto": {
+        "name": "Automatic legionella protection"
       }
     },
     "select": {
@@ -1150,7 +1168,9 @@
           "dhw_window_start": "Earliest start of the hot water charge (full hour, 0 to 23)",
           "dhw_window_end": "Latest start of the hot water charge (full hour, 0 to 23)",
           "grid_entity": "Grid import sensor for the PV share (optional)",
-          "electricity_price": "Electricity price in cent per kWh (0 = no cost calculation)"
+          "electricity_price": "Electricity price in cent per kWh (0 = no cost calculation)",
+          "sg_ready_contact_1": "SG Ready contact 1 (optional)",
+          "sg_ready_contact_2": "SG Ready contact 2 (optional)"
         },
         "data_description": {
           "power_entity": "Power sensor that measures only the heat pump, for example a Shelly. With it the COP can also be measured instead of calculated from heat pump values. Switch with the \"COP source\" selection on the device. Leave empty if none is available.",
@@ -1158,12 +1178,15 @@
           "dhw_window_start": "The warmest hour is only searched within this time window. This keeps the gap between two charges about the same. If no hour of it lies between “Hot water needed until” and “Hot water needed from” minus the charge time, the time of need takes priority. Default 11.",
           "dhw_window_end": "This hour still counts. Default 17.",
           "grid_entity": "Power currently drawn from the grid. Positive = import, negative = export. The part of the heat pump power that does not come from the grid counts as PV or battery power.",
-          "electricity_price": "For the cost of the hot water charges. With a grid import sensor only power from the grid counts."
+          "electricity_price": "For the cost of the hot water charges. With a grid import sensor only power from the grid counts.",
+          "sg_ready_contact_1": "Entity that mirrors the first SG Ready contact of your inverter or energy manager (on = closed). Both contacts together give the state: only contact 1 on = blocked, both off = normal operation, only contact 2 on = switch-on recommendation (PV surplus), both on = start command. If the \"SG Ready state\" sensor shows blocked instead of surplus, swap the two fields. Leave empty if not available.",
+          "sg_ready_contact_2": "Entity for the second SG Ready contact. Only effective together with contact 1."
         }
       }
     },
     "error": {
-      "fenster_ungueltig": "The earliest start must be before or equal to the latest start."
+      "fenster_ungueltig": "The earliest start must be before or equal to the latest start.",
+      "sg_ready_unvollstaendig": "Please select both SG Ready contacts or leave both empty."
     }
   }
 }

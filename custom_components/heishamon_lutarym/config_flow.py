@@ -28,6 +28,8 @@ from .const import (
     CONF_DHW_WINDOW_START,
     CONF_GRID_ENTITY,
     CONF_PRICE,
+    CONF_SG_CONTACT_1,
+    CONF_SG_CONTACT_2,
     DEFAULT_PRICE,
     DEFAULT_DHW_WINDOW_END,
     DEFAULT_DHW_WINDOW_START,
@@ -88,6 +90,19 @@ def netzbezug_feld(aktuell: str | None):
     if aktuell:
         return vol.Optional(CONF_GRID_ENTITY, description={"suggested_value": aktuell})
     return vol.Optional(CONF_GRID_ENTITY)
+
+
+# SG-Ready-Kontakt: Schalter, Binaersensor oder Helfer (an = geschlossen)
+SG_KONTAKT = selector.EntitySelector(
+    selector.EntitySelectorConfig(domain=["binary_sensor", "switch", "input_boolean"])
+)
+
+
+def leerbar_feld(schluessel: str, aktuell: str | None):
+    """Optionales Entity-Feld, vorbelegt aber leerbar."""
+    if aktuell:
+        return vol.Optional(schluessel, description={"suggested_value": aktuell})
+    return vol.Optional(schluessel)
 
 
 # Strompreis in Cent je kWh, 0 = keine Kostenberechnung
@@ -248,6 +263,10 @@ class HeishamonOptionsFlow(config_entries.OptionsFlow):
             user_input.get(CONF_DHW_WINDOW_START, DEFAULT_DHW_WINDOW_START)
         ) > int(user_input.get(CONF_DHW_WINDOW_END, DEFAULT_DHW_WINDOW_END)):
             errors["base"] = "fenster_ungueltig"
+        if user_input is not None and bool(user_input.get(CONF_SG_CONTACT_1)) != bool(
+            user_input.get(CONF_SG_CONTACT_2)
+        ):
+            errors["base"] = "sg_ready_unvollstaendig"
         if user_input is not None and not errors:
             return self.async_create_entry(
                 title="",
@@ -262,6 +281,8 @@ class HeishamonOptionsFlow(config_entries.OptionsFlow):
                     **user_input,
                     CONF_POWER_ENTITY: strommesser_wert(user_input),
                     CONF_GRID_ENTITY: user_input.get(CONF_GRID_ENTITY) or "",
+                    CONF_SG_CONTACT_1: user_input.get(CONF_SG_CONTACT_1) or "",
+                    CONF_SG_CONTACT_2: user_input.get(CONF_SG_CONTACT_2) or "",
                 },
             )
 
@@ -315,6 +336,12 @@ class HeishamonOptionsFlow(config_entries.OptionsFlow):
                         entry, CONF_DHW_WINDOW_END, DEFAULT_DHW_WINDOW_END
                     ),
                 ): STUNDE,
+                leerbar_feld(
+                    CONF_SG_CONTACT_1, einstellung(entry, CONF_SG_CONTACT_1, None)
+                ): SG_KONTAKT,
+                leerbar_feld(
+                    CONF_SG_CONTACT_2, einstellung(entry, CONF_SG_CONTACT_2, None)
+                ): SG_KONTAKT,
             }
         )
         if user_input is not None:

@@ -126,6 +126,8 @@ class HeishamonCopQuelle(HeishamonEntity, SelectEntity, RestoreEntity):
 
     _attr_translation_key = "cop_source"
     _attr_icon = "mdi:swap-horizontal"
+    # Einstellung der Integration, keine Steuerung der Waermepumpe
+    _attr_entity_category = EntityCategory.CONFIG
     _attr_options = [QUELLE_WAERMEPUMPE, QUELLE_GEMESSEN]
 
     def __init__(self, coordinator, geraet: Geraet, wahl) -> None:

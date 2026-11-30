@@ -30,6 +30,17 @@ Ablauf:
    DHW). Die Integration greift nur ein, wenn die eingestellte
    Hoechstdauer ablaeuft oder der Schalter ausgeschaltet wird. Dann wird
    SetForceDHW=0 gesendet und so lange wiederholt, bis TOP2 0 meldet.
+
+SG-Ready (optional, ab 1.9.0, siehe sgready.py):
+- Meldet der Wechselrichter zur geplanten Zeit Zustand 1 (Sperre), wartet
+  die Ladung und startet, sobald die Sperre endet, solange die Bedarfszeit
+  noch nicht begonnen hat.
+- Hat der Speicher seit dem Ende der vorigen Bedarfszeit bei Zustand 3
+  oder 4 (PV-Ueberschuss) den Sollwert erreicht, faellt die geplante
+  Ladung aus.
+
+Laeuft gerade eine Sterilisation des Legionellenschutzes, wartet die
+Ladung, bis sie beendet ist.
 """
 from __future__ import annotations
 
@@ -45,6 +56,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .api import HeishamonBefehlFehler
+from .sgready import SPERRE, UEBERSCHUSS
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -69,6 +81,9 @@ LAEUFT = "laeuft"
 ERLEDIGT = "erledigt"
 UEBERSPRUNGEN_VOLL = "uebersprungen_speicher_voll"
 UEBERSPRUNGEN_MODUS = "uebersprungen_modus_ohne_warmwasser"
+UEBERSPRUNGEN_SG = "uebersprungen_sg_ready_geladen"
+WARTET_SPERRE = "wartet_sg_ready_sperre"
+WARTET_STERILISATION = "wartet_sterilisation"
 NICHT_ANGENOMMEN = "nicht_angenommen"
 ABGEBROCHEN_DAUER = "beendet_hoechstdauer"
 KEINE_VORHERSAGE = "keine_vorhersage"
@@ -80,6 +95,7 @@ ENDSTATUS = {
     ERLEDIGT,
     UEBERSPRUNGEN_VOLL,
     UEBERSPRUNGEN_MODUS,
+    UEBERSPRUNGEN_SG,
     NICHT_ANGENOMMEN,
     ABGEBROCHEN_DAUER,
 }
@@ -234,8 +250,15 @@ class WarmwasserPlaner:
         hoechstdauer_minuten: int,
         fenster_beginn: int = 0,
         fenster_ende: int = 23,
+        sg=None,
     ) -> None:
         self.hass = hass
+        # SG-Ready-Kontakte (sgready.SgReady) oder None
+        self.sg = sg
+        # Legionellenschutz (legionellen.LegionellenPlaner), wird danach gesetzt
+        self.legionellen = None
+        # Zuletzt gesehen: Speicher am Sollwert bei SG-Ready 3 oder 4
+        self.sg_voll: datetime | None = None
         self._api = api
         self._coordinator = coordinator
         # Wetter-Entity aus den Optionen (bis 1.7.x). Sie ist nur noch der
@@ -301,6 +324,8 @@ class WarmwasserPlaner:
             self.letzte_ladung = date.fromisoformat(gespeichert["letzte_ladung"])
         if gespeichert.get("letzter_start"):
             self.letzter_start = dt_util.parse_datetime(gespeichert["letzter_start"])
+        if gespeichert.get("sg_voll"):
+            self.sg_voll = dt_util.parse_datetime(gespeichert["sg_voll"])
         if gespeichert.get("geplant"):
             # Plan ueber einen Neustart retten. Sonst fehlt nach einem
             # Neustart in der geplanten Stunde diese Stunde in der Vorhersage.
@@ -365,6 +390,7 @@ class WarmwasserPlaner:
                 "wetterquelle": self.wetterquelle,
                 "bedarf_ab": self.bedarf_ab.isoformat(),
                 "bedarf_bis": self.bedarf_bis.isoformat(),
+                "sg_voll": self.sg_voll.isoformat() if self.sg_voll else None,
             }
         )
 
@@ -457,9 +483,39 @@ class WarmwasserPlaner:
 
     @callback
     def _neue_daten(self) -> None:
+        self._sg_merken()
         # Das Ende einer Ladung schnell erkennen, nicht erst im Minutentakt
         if self.gestartet is not None:
             self.hass.async_create_task(self.async_pruefen())
+
+    def sg_zustand(self) -> int | None:
+        return self.sg.zustand() if self.sg is not None else None
+
+    @callback
+    def _sg_merken(self) -> None:
+        """Merkt sich, wann der Speicher bei PV-Ueberschuss voll war."""
+        if self.sg_zustand() not in UEBERSCHUSS:
+            return
+        data = self._coordinator.data or {}
+        ist = _zahl(data.get("TOP10"))
+        soll = _zahl(data.get("TOP9"))
+        if ist is None or soll is None or ist < soll:
+            return
+        jetzt = dt_util.now()
+        alt = self.sg_voll
+        self.sg_voll = jetzt
+        # Nicht bei jeder Abfrage speichern, nur beim ersten Mal je halbe Stunde
+        if alt is None or jetzt - alt >= timedelta(minutes=30):
+            self.hass.async_create_task(self._speichern())
+
+    def _sg_geladen(self) -> bool:
+        """War der Speicher seit Ende der vorigen Bedarfszeit per SG-Ready voll?"""
+        if self.sg is None or self.sg_voll is None or self.ziel is None:
+            return False
+        fruehestens, _ = ladefenster(
+            self.ziel, self.bedarf_ab, self.bedarf_bis, self.ladedauer()
+        )
+        return self.sg_voll >= fruehestens
 
     async def async_pruefen(self) -> None:
         """Ein Pruefschritt: Vorhersage, Start oder Ende einer Ladung."""
@@ -529,6 +585,14 @@ class WarmwasserPlaner:
 
     async def _vorhersage_holen(self) -> list[dict[str, Any]] | None:
         """Stuendliche Vorhersage der gewaehlten Quelle, None bei Ausfall."""
+        return await self.vorhersage("hourly")
+
+    async def vorhersage(self, art: str) -> list[dict[str, Any]] | None:
+        """Vorhersage (hourly oder daily) der gewaehlten Quelle, None bei Ausfall.
+
+        Auch der Legionellenschutz liest hierueber, damit beide dieselbe
+        Wetterquelle nutzen.
+        """
         if self.wetterquelle == QUELLE_AUTOMATISCH:
             kandidaten = wetter_quellen(self.hass)
             if self.wetter_entity in kandidaten:
@@ -543,20 +607,21 @@ class WarmwasserPlaner:
                 antwort = await self.hass.services.async_call(
                     "weather",
                     "get_forecasts",
-                    {"entity_id": entity_id, "type": "hourly"},
+                    {"entity_id": entity_id, "type": art},
                     blocking=True,
                     return_response=True,
                 )
                 vorhersage = antwort[entity_id]["forecast"]
             except (HomeAssistantError, KeyError, TypeError) as err:
                 _LOGGER.warning(
-                    "Stuendliche Vorhersage von %s nicht lesbar: %s", entity_id, err
+                    "Vorhersage (%s) von %s nicht lesbar: %s", art, entity_id, err
                 )
                 continue
             if not vorhersage:
-                _LOGGER.warning("Stuendliche Vorhersage von %s ist leer", entity_id)
+                _LOGGER.warning("Vorhersage (%s) von %s ist leer", art, entity_id)
                 continue
-            self.wetter_entity = entity_id
+            if art == "hourly":
+                self.wetter_entity = entity_id
             return vorhersage
         if not kandidaten:
             _LOGGER.warning("Keine Wetter-Entity mit stuendlicher Vorhersage gefunden")
@@ -627,6 +692,21 @@ class WarmwasserPlaner:
     async def _starten(self, jetzt: datetime) -> None:
         data = self._coordinator.data or {}
         heute = self.ziel.date()
+        if self.legionellen is not None and self.legionellen.laeuft:
+            # Die Sterilisation heizt den Speicher ohnehin. Danach wird
+            # erneut geprueft, meist ist er dann voll.
+            self.status = WARTET_STERILISATION
+            return
+        if self.sg_zustand() == SPERRE:
+            # Der Wechselrichter sperrt die Waermepumpe: warten, bis die
+            # Sperre endet. Geprueft wird jede Minute.
+            self.status = WARTET_SPERRE
+            return
+        if self._sg_geladen():
+            self.status = UEBERSPRUNGEN_SG
+            self.letzte_ladung = heute
+            await self._speichern()
+            return
         modus = _zahl(data.get("TOP4"))
         if modus is None or int(modus) not in MODI_MIT_WARMWASSER:
             # Laut HeishaMon-Doku wirkt SetForceDHW nur mit Warmwasser im Modus

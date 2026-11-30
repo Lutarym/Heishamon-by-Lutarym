@@ -4,7 +4,7 @@
 
 Home Assistant integration for Panasonic Aquarea heat pumps through HeishaMon, without MQTT, straight over the HTTP interface.
 
-Version 1.8.0
+Version 1.9.0
 
 ## What the integration does
 
@@ -42,6 +42,7 @@ Add the project as a Custom Repository with category **Integration**, then insta
 | External power meter | optional, power sensor for the heat pump only, for example a Shelly |
 | Maximum charge duration | for the forced hot water charge, minutes, default 120, range 15 to 240 |
 | Earliest and latest start | time window for the start of the hot water charge, full hours, default 11 to 17, the latest hour still counts. If it does not fit the time of need, the time of need takes priority |
+| SG Ready contact 1 and 2 | optional, two entities (switch, binary sensor or helper) that mirror the SG Ready contacts of the inverter or energy manager, on = closed. Select both or leave both empty, see section SG Ready |
 
 Interval, control mode, steady readings and power meter can be changed later through "Configure". Address, username and password through "Reconfigure". If the address changes, device, entities and history are kept.
 
@@ -283,9 +284,58 @@ Entities:
 | Select "Weather source" | "Automatic" or a weather entity with an hourly forecast. Attribute: genutzt (used). Kept after a restart |
 | Sensor "Last hot water charge" | date and time of the start of the last forced charge. Kept after a restart |
 
-Values of the attribute `status`: `geplant` (planned), `laeuft` (running), `erledigt` (done), `uebersprungen_speicher_voll` (tank full), `uebersprungen_modus_ohne_warmwasser` (mode without hot water), `nicht_angenommen` (not accepted), `beendet_hoechstdauer` (maximum duration reached), `keine_vorhersage` (no forecast), `aus` (off), `fehler_befehl` (command failed, retried every minute), `beenden_nicht_bestaetigt` (heat pump still reports forcing after the off command, repeated every 3 minutes).
+Switch, times and weather source are shown on the device page in the "Configuration" section, as is the select "COP source". The name of this section is set by Home Assistant, the integration cannot change it.
+
+Values of the attribute `status`: `geplant` (planned), `laeuft` (running), `erledigt` (done), `uebersprungen_speicher_voll` (tank full), `uebersprungen_modus_ohne_warmwasser` (mode without hot water), `nicht_angenommen` (not accepted), `beendet_hoechstdauer` (maximum duration reached), `keine_vorhersage` (no forecast), `aus` (off), `fehler_befehl` (command failed, retried every minute), `beenden_nicht_bestaetigt` (heat pump still reports forcing after the off command, repeated every 3 minutes). Since 1.9.0 also: `uebersprungen_sg_ready_geladen` (tank was already full during SG Ready surplus), `wartet_sg_ready_sperre` (SG Ready reports blocked, starts as soon as it ends), `wartet_sterilisation` (legionella protection is running).
 
 Note: the HeishaMon documentation does not say whether the heat pump uses the backup heater while forcing hot water. Check this on your system. Because of that the end of the charge is monitored and limited by the maximum duration.
+
+## SG Ready
+
+Optional. Many inverters and energy managers control the heat pump through the two SG Ready contacts. With a real optional PCB, HeishaMon does not report this state. The integration therefore reads it from two entities chosen under "Configure" ("SG Ready contact 1" and "SG Ready contact 2"). Switches, binary sensors and helpers are suitable, on = contact closed. If both fields are empty, the function is off.
+
+| Contact 1 | Contact 2 | State |
+|---|---|---|
+| on | off | 1 Blocked |
+| off | off | 2 Normal operation |
+| off | on | 3 Switch-on recommendation (PV surplus) |
+| on | on | 4 Start command |
+
+Mapping according to SMA (configuration of the SG Ready interface) and E3/DC (SG Ready documentation). If a device names the contacts the other way round, swap the two fields.
+
+Effect on "Hot water at the warmest time of day":
+
+- If SG Ready reports state 1 (blocked) at the planned time, the charge waits and starts as soon as the block ends. If the demand time has already begun by then, it is dropped.
+- If the tank reached the setpoint during state 3 or 4 since the end of the previous demand time, the planned charge is dropped (status `uebersprungen_sg_ready_geladen`).
+
+The integration does not switch the SG Ready contacts, it only reads them.
+
+| Entity | Meaning |
+|---|---|
+| Sensor "SG Ready state" | blocked, normal operation, switch-on recommendation (surplus) or start command. Only present if both contacts are selected. Attributes: state as number 1 to 4, both contact entities |
+
+## Automatic legionella protection
+
+Optional and off by default. Most heat pumps have their own legionella program with a weekly schedule. This function starts the heat pump's program at the warmest time instead. In Germany there are no fixed rules for single and two-family houses; the Federal Environment Agency (UBA) recommends keeping the tank at 55 to 60 °C or more at all times. Works only with control (read only off) and uses the weather source of "Hot water at the warmest time of day".
+
+Process:
+
+1. Sterilization is due "Legionella protection interval" days after the last one, the first time after switching on. Default 7 days, range 1 to 30.
+2. Planning runs every 30 minutes: first the warmest day from today (at the earliest the day after the last sterilization) to the due day, then the warmest hour on that day. For days covered by the hourly forecast, the highest hourly temperature counts; for later days, the maximum temperature of the daily forecast. As long as the hours of the chosen day are not forecast yet, 2 pm applies provisionally. Rescheduling only happens from a 0.5 °C difference; from 60 minutes before the start the plan is fixed.
+3. Without a weather forecast, sterilization runs on the due day at 2 pm.
+4. At the planned hour, "Force sterilization" (`SetForceSterilization`) is switched on. Temperature and holding time come from the heat pump's settings (TOP70, TOP71); the integration does not set a temperature. Beforehand it checks whether the operating mode includes hot water. If not, the next attempt follows the next day at the earliest.
+5. It waits while a forced hot water charge is running or SG Ready reports state 1 (blocked). Conversely, the hot water charge waits while sterilization is running.
+6. Sterilization is done when the heat pump reports TOP69 as 0 again. If it runs longer than the maximum duration of the hot water charge plus holding time, it is stopped. If the heat pump does not confirm the start within 3 minutes, the next attempt follows the next day at the earliest.
+
+According to a Panasonic installation manual (H and J series), sterilization uses the backup heater if needed. What happens with the heater switched off is not documented. The reached temperature is therefore shown in the sensor.
+
+| Entity | Meaning |
+|---|---|
+| Switch "Automatic legionella protection" | turns the function on or off, off by default. Off stops a running sterilization |
+| Number "Legionella protection interval" | days between two sterilizations, default 7 |
+| Sensor "Planned legionella protection" | planned date and time. Attributes: status, provisional, forecast temperature, due date, interval, last sterilization, reached temperature, last result, start, sterilization temperature and holding time of the heat pump, weather entity used |
+
+Values of the attribute `status`: `aus` (off), `geplant` (planned), `geplant_ohne_vorhersage` (planned without forecast), `laeuft` (running), `erledigt` (done), `beendet_hoechstdauer` (maximum duration reached), `nicht_angenommen` (not accepted), `uebersprungen_modus_ohne_warmwasser` (mode without hot water), `wartet_warmwasserladung` (waiting for hot water charge), `wartet_sg_ready_sperre` (waiting for SG Ready block), `fehler_befehl` (command failed), `beenden_nicht_bestaetigt` (stop not confirmed).
 
 ## Known limitations
 
@@ -295,6 +345,7 @@ Note: the HeishaMon documentation does not say whether the heat pump uses the ba
 - The optional PCB commands and the SmartGrid mapping follow the HeishaMon documentation but have not been tested on a heat pump.
 - The French and Japanese translations have not been checked by native speakers.
 - "Hot water at the warmest time of day" has been tested with simulated data, not yet on a heat pump.
+- SG Ready and "Automatic legionella protection" have been tested with simulated data, not yet on a heat pump.
 
 ## License
 

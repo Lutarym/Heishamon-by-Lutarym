@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
@@ -39,6 +40,10 @@ async def async_setup_entry(
     if data.get("warmwasser") is not None:
         entities.append(
             HeishamonWarmwasserSchalter(data["coordinator"], geraet, data["warmwasser"])
+        )
+    if data.get("legionellen") is not None:
+        entities.append(
+            HeishamonLegionellenSchalter(data["coordinator"], geraet, data["legionellen"])
         )
     async_add_entities(entities)
 
@@ -118,11 +123,47 @@ class HeishamonWarmwasserSchalter(HeishamonEntity, SwitchEntity):
 
     _attr_translation_key = "dhw_warmest_time"
     _attr_icon = "mdi:weather-sunny"
+    # Einstellung der Integration, keine Steuerung der Waermepumpe
+    _attr_entity_category = EntityCategory.CONFIG
 
     def __init__(self, coordinator, geraet: Geraet, planer) -> None:
         super().__init__(coordinator, geraet)
         self._planer = planer
         self._ids("switch", "dhw_warmest_time")
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(self._planer.abonnieren(self.async_write_ha_state))
+
+    @property
+    def available(self) -> bool:
+        return True
+
+    @property
+    def is_on(self) -> bool:
+        return self._planer.aktiv
+
+    async def async_turn_on(self, **kwargs) -> None:
+        await self._planer.async_setze_aktiv(True)
+
+    async def async_turn_off(self, **kwargs) -> None:
+        await self._planer.async_setze_aktiv(False)
+
+
+class HeishamonLegionellenSchalter(HeishamonEntity, SwitchEntity):
+    """Schaltet den automatischen Legionellenschutz ein oder aus.
+
+    Ab Werk aus. Ausschalten beendet eine laufende Sterilisation.
+    """
+
+    _attr_translation_key = "legionella_auto"
+    _attr_icon = "mdi:bacteria-outline"
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, coordinator, geraet: Geraet, planer) -> None:
+        super().__init__(coordinator, geraet)
+        self._planer = planer
+        self._ids("switch", "legionella_auto")
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()

@@ -772,6 +772,18 @@
       },
       "top198": {
         "name": "TOP198 Gerätetyp (Standard, T-CAP)"
+      },
+      "legionella_planned": {
+        "name": "Geplanter Legionellenschutz"
+      },
+      "sg_ready_state": {
+        "name": "SG-Ready Zustand",
+        "state": {
+          "blocked": "Sperre",
+          "normal": "Normalbetrieb",
+          "recommended": "Einschaltempfehlung (Überschuss)",
+          "ordered": "Anlaufbefehl"
+        }
       }
     },
     "number": {
@@ -918,6 +930,9 @@
       },
       "top159": {
         "name": "TOP159 Warmwasser maximale Ladezeit"
+      },
+      "legionella_interval": {
+        "name": "Legionellenschutz Abstand"
       }
     },
     "switch": {
@@ -983,6 +998,9 @@
       },
       "setquietmodeschedule": {
         "name": "Leisebetrieb per Zeitplan"
+      },
+      "legionella_auto": {
+        "name": "Legionellenschutz automatisch"
       }
     },
     "select": {
@@ -1150,7 +1168,9 @@
           "dhw_window_start": "Frühester Start der Warmwasserladung (volle Stunde, 0 bis 23)",
           "dhw_window_end": "Spätester Start der Warmwasserladung (volle Stunde, 0 bis 23)",
           "grid_entity": "Netzbezug-Sensor für den PV-Anteil (optional)",
-          "electricity_price": "Strompreis in Cent je kWh (0 = keine Kostenberechnung)"
+          "electricity_price": "Strompreis in Cent je kWh (0 = keine Kostenberechnung)",
+          "sg_ready_contact_1": "SG-Ready Kontakt 1 (optional)",
+          "sg_ready_contact_2": "SG-Ready Kontakt 2 (optional)"
         },
         "data_description": {
           "power_entity": "Leistungssensor, der nur die Wärmepumpe misst, etwa ein Shelly. Damit kann der COP auch gemessen statt aus Wärmepumpenwerten berechnet werden. Umschalten über die Auswahl \"COP Quelle\" am Gerät. Leer lassen, wenn keiner vorhanden ist.",
@@ -1158,12 +1178,15 @@
           "dhw_window_start": "Gesucht wird die wärmste Stunde nur in diesem Zeitfenster. So bleibt der Abstand zwischen zwei Ladungen etwa gleich. Liegt keine Stunde davon zwischen „Warmwasser benötigt bis“ und „Warmwasser benötigt ab“ minus Ladedauer, hat die Bedarfszeit Vorrang. Standard 11 Uhr.",
           "dhw_window_end": "Diese Stunde zählt noch mit. Standard 17 Uhr.",
           "grid_entity": "Leistung, die gerade aus dem Netz bezogen wird. Positiv = Bezug, negativ = Einspeisung. Der Anteil des Wärmepumpenstroms, der nicht aus dem Netz kommt, gilt als PV- oder Batteriestrom.",
-          "electricity_price": "Für die Kosten der Warmwasserladungen. Mit Netzbezug-Sensor zählt nur der Strom aus dem Netz."
+          "electricity_price": "Für die Kosten der Warmwasserladungen. Mit Netzbezug-Sensor zählt nur der Strom aus dem Netz.",
+          "sg_ready_contact_1": "Entity, die den ersten SG-Ready-Kontakt deines Wechselrichters oder Energiemanagers abbildet (an = geschlossen). Beide Kontakte zusammen ergeben den Zustand: nur Kontakt 1 an = Sperre, beide aus = Normalbetrieb, nur Kontakt 2 an = Einschaltempfehlung (PV-Überschuss), beide an = Anlaufbefehl. Zeigt der Sensor „SG-Ready Zustand“ Sperre statt Überschuss, die beiden Felder tauschen. Leer lassen, wenn nicht vorhanden.",
+          "sg_ready_contact_2": "Entity für den zweiten SG-Ready-Kontakt. Nur zusammen mit Kontakt 1 wirksam."
         }
       }
     },
     "error": {
-      "fenster_ungueltig": "Der früheste Start muss vor dem spätesten Start liegen oder gleich sein."
+      "fenster_ungueltig": "Der früheste Start muss vor dem spätesten Start liegen oder gleich sein.",
+      "sg_ready_unvollstaendig": "Bitte beide SG-Ready-Kontakte wählen oder beide leer lassen."
     }
   }
 }

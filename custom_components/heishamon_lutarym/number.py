@@ -5,6 +5,7 @@ import json
 
 from homeassistant.components.number import NumberEntity, NumberMode
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EntityCategory, UnitOfTime
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -12,6 +13,8 @@ from homeassistant.helpers.restore_state import RestoreEntity
 
 from .const import (
     DOMAIN,
+    MAX_LEGIONELLA_DAYS,
+    MIN_LEGIONELLA_DAYS,
     NUMBER_COMMANDS,
     OPTIONAL_NUMBERS,
     ZONE_DIREKT,
@@ -19,7 +22,7 @@ from .const import (
     ZONE_VERSCHIEBUNG,
     firmware_ab_4_3,
 )
-from .entity import Geraet, HeishamonBefehlEntity
+from .entity import Geraet, HeishamonBefehlEntity, HeishamonEntity
 
 
 async def async_setup_entry(
@@ -43,6 +46,10 @@ async def async_setup_entry(
         entities.extend(
             HeishamonOptionalNumber(coordinator, geraet, api, command, info)
             for command, info in OPTIONAL_NUMBERS.items()
+        )
+    if data.get("legionellen") is not None:
+        entities.append(
+            HeishamonLegionellenAbstand(coordinator, geraet, data["legionellen"])
         )
     async_add_entities(entities)
 
@@ -201,3 +208,36 @@ class HeishamonOptionalNumber(HeishamonBefehlEntity, NumberEntity, RestoreEntity
         )
         self._attr_native_value = value
         self.async_write_ha_state()
+
+
+class HeishamonLegionellenAbstand(HeishamonEntity, NumberEntity):
+    """Abstand zwischen zwei Sterilisationen des Legionellenschutzes in Tagen."""
+
+    _attr_translation_key = "legionella_interval"
+    _attr_icon = "mdi:calendar-refresh"
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_mode = NumberMode.BOX
+    _attr_native_min_value = MIN_LEGIONELLA_DAYS
+    _attr_native_max_value = MAX_LEGIONELLA_DAYS
+    _attr_native_step = 1
+    _attr_native_unit_of_measurement = UnitOfTime.DAYS
+
+    def __init__(self, coordinator, geraet: Geraet, planer) -> None:
+        super().__init__(coordinator, geraet)
+        self._planer = planer
+        self._ids("number", "legionella_interval")
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(self._planer.abonnieren(self.async_write_ha_state))
+
+    @property
+    def available(self) -> bool:
+        return True
+
+    @property
+    def native_value(self) -> float:
+        return self._planer.tage
+
+    async def async_set_native_value(self, value: float) -> None:
+        await self._planer.async_setze_tage(int(value))

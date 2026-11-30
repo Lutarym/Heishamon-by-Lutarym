@@ -24,6 +24,15 @@ CONF_DHW_WINDOW_START = "dhw_window_start"
 CONF_DHW_WINDOW_END = "dhw_window_end"
 DEFAULT_DHW_WINDOW_START = 11
 DEFAULT_DHW_WINDOW_END = 17
+# SG-Ready: zwei Entities, die die Kontakte des Wechselrichters oder
+# Energiemanagers abbilden (an = Kontakt geschlossen). Leer = aus.
+CONF_SG_CONTACT_1 = "sg_ready_contact_1"
+CONF_SG_CONTACT_2 = "sg_ready_contact_2"
+
+# Legionellenschutz: Abstand zwischen zwei Sterilisationen in Tagen
+DEFAULT_LEGIONELLA_DAYS = 7
+MIN_LEGIONELLA_DAYS = 1
+MAX_LEGIONELLA_DAYS = 30
 
 # Standardtakt. HeishaMon fragt die Waermepumpe selbst etwa alle fuenf
 # Sekunden ab, schneller liefert sie keine neuen Werte.

@@ -772,6 +772,18 @@
       },
       "top198": {
         "name": "TOP198 Type d'appareil (standard, T-CAP)"
+      },
+      "legionella_planned": {
+        "name": "Protection anti-légionelles planifiée"
+      },
+      "sg_ready_state": {
+        "name": "État SG Ready",
+        "state": {
+          "blocked": "Blocage",
+          "normal": "Fonctionnement normal",
+          "recommended": "Recommandation de marche (surplus)",
+          "ordered": "Ordre de démarrage"
+        }
       }
     },
     "number": {
@@ -918,6 +930,9 @@
       },
       "top159": {
         "name": "TOP159 Durée max. chauffe eau chaude"
+      },
+      "legionella_interval": {
+        "name": "Intervalle de la protection anti-légionelles"
       }
     },
     "switch": {
@@ -983,6 +998,9 @@
       },
       "setquietmodeschedule": {
         "name": "Mode silencieux programmé"
+      },
+      "legionella_auto": {
+        "name": "Protection anti-légionelles automatique"
       }
     },
     "select": {
@@ -1150,7 +1168,9 @@
           "dhw_window_start": "Début au plus tôt de la charge d'eau chaude (heure pleine, 0 à 23)",
           "dhw_window_end": "Début au plus tard de la charge d'eau chaude (heure pleine, 0 à 23)",
           "grid_entity": "Capteur de soutirage réseau pour la part PV (facultatif)",
-          "electricity_price": "Prix de l'électricité en centimes par kWh (0 = pas de calcul des coûts)"
+          "electricity_price": "Prix de l'électricité en centimes par kWh (0 = pas de calcul des coûts)",
+          "sg_ready_contact_1": "Contact SG Ready 1 (facultatif)",
+          "sg_ready_contact_2": "Contact SG Ready 2 (facultatif)"
         },
         "data_description": {
           "power_entity": "Capteur de puissance qui mesure uniquement la pompe à chaleur, par exemple un Shelly. Le COP peut alors aussi être mesuré au lieu d'être calculé à partir des valeurs de la pompe à chaleur. Basculer avec la sélection \"Source du COP\" de l'appareil. Laisser vide si aucun n'est disponible.",
@@ -1158,12 +1178,15 @@
           "dhw_window_start": "L'heure la plus chaude n'est cherchée que dans cette plage horaire. L'écart entre deux charges reste ainsi à peu près le même. Si aucune heure de cette plage ne se trouve entre « Eau chaude nécessaire jusqu'à » et « Eau chaude nécessaire à partir de » moins la durée de charge, la période de besoin est prioritaire. Par défaut 11 h.",
           "dhw_window_end": "Cette heure est encore incluse. Par défaut 17 h.",
           "grid_entity": "Puissance actuellement soutirée du réseau. Positif = soutirage, négatif = injection. La part de la puissance de la pompe à chaleur qui ne vient pas du réseau compte comme puissance PV ou batterie.",
-          "electricity_price": "Pour le coût des charges d'eau chaude. Avec un capteur de soutirage, seule l'électricité du réseau compte."
+          "electricity_price": "Pour le coût des charges d'eau chaude. Avec un capteur de soutirage, seule l'électricité du réseau compte.",
+          "sg_ready_contact_1": "Entité qui reflète le premier contact SG Ready de votre onduleur ou gestionnaire d'énergie (activé = fermé). Les deux contacts ensemble donnent l'état : seul le contact 1 activé = blocage, les deux désactivés = fonctionnement normal, seul le contact 2 activé = recommandation de mise en marche (surplus PV), les deux activés = ordre de démarrage. Si le capteur « État SG Ready » affiche blocage au lieu de surplus, inversez les deux champs. Laisser vide si absent.",
+          "sg_ready_contact_2": "Entité du second contact SG Ready. Active uniquement avec le contact 1."
         }
       }
     },
     "error": {
-      "fenster_ungueltig": "Le début au plus tôt doit être antérieur ou égal au début au plus tard."
+      "fenster_ungueltig": "Le début au plus tôt doit être antérieur ou égal au début au plus tard.",
+      "sg_ready_unvollstaendig": "Veuillez choisir les deux contacts SG Ready ou laisser les deux vides."
     }
   }
 }

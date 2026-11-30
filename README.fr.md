@@ -4,7 +4,7 @@
 
 Intégration Home Assistant pour les pompes à chaleur Panasonic Aquarea via HeishaMon, sans MQTT, directement par l'interface HTTP.
 
-Version 1.8.0
+Version 1.9.0
 
 ## Ce que fait l'intégration
 
@@ -42,6 +42,7 @@ Ajouter le projet comme dépôt personnalisé (Custom Repository) avec la catég
 | Compteur électrique externe | facultatif, capteur de puissance pour la pompe à chaleur seule, par exemple un Shelly |
 | Durée maximale de charge | pour la charge d'eau chaude forcée, minutes, par défaut 120, plage 15 à 240 |
 | Début au plus tôt et au plus tard | plage horaire pour le début de la charge d'eau chaude, heures pleines, par défaut 11 h à 17 h, la dernière heure est incluse. Si elle ne convient pas à la période de besoin, la période de besoin est prioritaire |
+| Contact SG Ready 1 et 2 | facultatif, deux entités (interrupteur, capteur binaire ou entrée) qui reflètent les contacts SG Ready de l'onduleur ou du gestionnaire d'énergie, activé = fermé. Choisir les deux ou laisser les deux vides, voir la section SG Ready |
 
 L'intervalle, le mode de commande, le lissage et le compteur électrique peuvent être modifiés ensuite via "Configurer". L'adresse, le nom d'utilisateur et le mot de passe via "Reconfigurer". Si l'adresse change, l'appareil, les entités et l'historique sont conservés.
 
@@ -283,9 +284,58 @@ Entités :
 | Sélection « Source météo » | « Automatique » ou une entité météo avec prévision horaire. Attribut : genutzt (utilisée). Conservé après un redémarrage |
 | Capteur « Dernière charge d'eau chaude » | date et heure du début de la dernière charge forcée. Conservé après un redémarrage |
 
-Valeurs de l'attribut `status` : `geplant` (prévu), `laeuft` (en cours), `erledigt` (terminé), `uebersprungen_speicher_voll` (ballon plein), `uebersprungen_modus_ohne_warmwasser` (mode sans eau chaude), `nicht_angenommen` (non accepté), `beendet_hoechstdauer` (durée maximale atteinte), `keine_vorhersage` (pas de prévision), `aus` (désactivé), `fehler_befehl` (commande échouée, répétée chaque minute), `beenden_nicht_bestaetigt` (la pompe à chaleur signale encore le forçage après la commande d'arrêt, répétée toutes les 3 minutes).
+L'interrupteur, les heures et la source météo apparaissent sur la page de l'appareil dans la section « Configuration », de même que la sélection « Source du COP ». Le nom de cette section est défini par Home Assistant, l'intégration ne peut pas le modifier.
+
+Valeurs de l'attribut `status` : `geplant` (prévu), `laeuft` (en cours), `erledigt` (terminé), `uebersprungen_speicher_voll` (ballon plein), `uebersprungen_modus_ohne_warmwasser` (mode sans eau chaude), `nicht_angenommen` (non accepté), `beendet_hoechstdauer` (durée maximale atteinte), `keine_vorhersage` (pas de prévision), `aus` (désactivé), `fehler_befehl` (commande échouée, répétée chaque minute), `beenden_nicht_bestaetigt` (la pompe à chaleur signale encore le forçage après la commande d'arrêt, répétée toutes les 3 minutes). Depuis 1.9.0 en plus : `uebersprungen_sg_ready_geladen` (le ballon était déjà plein pendant le surplus SG Ready), `wartet_sg_ready_sperre` (SG Ready signale un blocage, démarrage dès sa fin), `wartet_sterilisation` (la protection anti-légionelles est en cours).
 
 Remarque : la documentation HeishaMon ne précise pas si la pompe à chaleur utilise la résistance d'appoint lors du forçage de l'eau chaude. À vérifier sur votre installation. C'est pourquoi la fin de la charge est surveillée et limitée par la durée maximale.
+
+## SG Ready
+
+Facultatif. De nombreux onduleurs et gestionnaires d'énergie pilotent la pompe à chaleur via les deux contacts SG Ready. Avec une vraie carte optionnelle, HeishaMon ne transmet pas cet état. L'intégration le lit donc à partir de deux entités choisies sous « Configurer » (« Contact SG Ready 1 » et « Contact SG Ready 2 »). Conviennent les interrupteurs, capteurs binaires et entrées, activé = contact fermé. Si les deux champs sont vides, la fonction est désactivée.
+
+| Contact 1 | Contact 2 | État |
+|---|---|---|
+| activé | désactivé | 1 Blocage |
+| désactivé | désactivé | 2 Fonctionnement normal |
+| désactivé | activé | 3 Recommandation de mise en marche (surplus PV) |
+| activé | activé | 4 Ordre de démarrage |
+
+Correspondance selon SMA (configuration de l'interface SG Ready) et E3/DC (documentation SG Ready). Si un appareil nomme les contacts dans l'autre sens, inverser les deux champs.
+
+Effet sur « Eau chaude à l'heure la plus chaude » :
+
+- Si SG Ready signale l'état 1 (blocage) à l'heure prévue, la charge attend et démarre dès la fin du blocage. Si la période de besoin a déjà commencé, elle est annulée.
+- Si le ballon a atteint la consigne pendant l'état 3 ou 4 depuis la fin de la période de besoin précédente, la charge prévue est annulée (statut `uebersprungen_sg_ready_geladen`).
+
+L'intégration ne commute pas les contacts SG Ready, elle les lit seulement.
+
+| Entité | Signification |
+|---|---|
+| Capteur « État SG Ready » | blocage, fonctionnement normal, recommandation de marche (surplus) ou ordre de démarrage. Présent uniquement si les deux contacts sont choisis. Attributs : état en nombre de 1 à 4, les deux entités de contact |
+
+## Protection anti-légionelles automatique
+
+Facultative et désactivée par défaut. La plupart des pompes à chaleur ont leur propre programme anti-légionelles avec un planning hebdomadaire. Cette fonction lance à la place le programme de la pompe à chaleur au moment le plus chaud. En Allemagne, il n'existe pas de règles fixes pour les maisons individuelles et bifamiliales ; l'Office fédéral de l'environnement (UBA) recommande de maintenir le ballon en permanence à au moins 55 à 60 °C. Fonctionne uniquement avec le pilotage (lecture seule désactivée) et utilise la source météo de « Eau chaude à l'heure la plus chaude ».
+
+Déroulement :
+
+1. La stérilisation est due « Intervalle de la protection anti-légionelles » jours après la dernière, la première fois après l'activation. Par défaut 7 jours, plage 1 à 30.
+2. La planification a lieu toutes les 30 minutes : d'abord le jour le plus chaud entre aujourd'hui (au plus tôt le lendemain de la dernière stérilisation) et le jour d'échéance, puis l'heure la plus chaude de ce jour. Pour les jours couverts par la prévision horaire, la température horaire la plus élevée compte ; pour les jours suivants, la température maximale de la prévision journalière. Tant que les heures du jour choisi ne sont pas encore prévues, 14 h s'applique provisoirement. Une replanification n'a lieu qu'à partir de 0,5 °C d'écart ; à partir de 60 minutes avant le début, le plan est fixé.
+3. Sans prévision météo, la stérilisation a lieu le jour d'échéance à 14 h.
+4. À l'heure prévue, « Forcer la stérilisation » (`SetForceSterilization`) est activé. La température et la durée de maintien viennent des réglages de la pompe à chaleur (TOP70, TOP71) ; l'intégration ne règle aucune température. Avant, elle vérifie si le mode de fonctionnement inclut l'eau chaude. Sinon, la prochaine tentative a lieu au plus tôt le lendemain.
+5. Elle attend tant qu'une charge d'eau chaude forcée est en cours ou que SG Ready signale l'état 1 (blocage). Inversement, la charge d'eau chaude attend pendant la stérilisation.
+6. La stérilisation est terminée quand la pompe à chaleur signale à nouveau TOP69 à 0. Si elle dure plus longtemps que la durée maximale de la charge d'eau chaude plus la durée de maintien, elle est arrêtée. Si la pompe à chaleur ne confirme pas le démarrage dans les 3 minutes, la prochaine tentative a lieu au plus tôt le lendemain.
+
+Selon une notice d'installation Panasonic (séries H et J), la stérilisation utilise la résistance d'appoint si nécessaire. Ce qui se passe lorsque la résistance est désactivée n'est pas documenté. La température atteinte est donc affichée dans le capteur.
+
+| Entité | Signification |
+|---|---|
+| Interrupteur « Protection anti-légionelles automatique » | active ou désactive la fonction, désactivée par défaut. Désactiver arrête une stérilisation en cours |
+| Nombre « Intervalle de la protection anti-légionelles » | jours entre deux stérilisations, 7 par défaut |
+| Capteur « Protection anti-légionelles planifiée » | date et heure prévues. Attributs : statut, provisoire, température prévue, échéance, intervalle, dernière stérilisation, température atteinte, dernier résultat, début, température de stérilisation et durée de maintien de la pompe à chaleur, entité météo utilisée |
+
+Valeurs de l'attribut `status` : `aus` (désactivé), `geplant` (prévu), `geplant_ohne_vorhersage` (prévu sans prévision), `laeuft` (en cours), `erledigt` (terminé), `beendet_hoechstdauer` (durée maximale atteinte), `nicht_angenommen` (non accepté), `uebersprungen_modus_ohne_warmwasser` (mode sans eau chaude), `wartet_warmwasserladung` (attend la charge d'eau chaude), `wartet_sg_ready_sperre` (attend la fin du blocage SG Ready), `fehler_befehl` (commande échouée), `beenden_nicht_bestaetigt` (arrêt non confirmé).
 
 ## Limitations connues
 
@@ -295,6 +345,7 @@ Remarque : la documentation HeishaMon ne précise pas si la pompe à chaleur uti
 - Les commandes de la carte optionnelle et la correspondance SmartGrid suivent la documentation HeishaMon mais n'ont pas été testées sur une pompe à chaleur.
 - Les traductions française et japonaise n'ont pas été vérifiées par des locuteurs natifs.
 - « Eau chaude à l'heure la plus chaude » a été testée avec des données simulées, pas encore sur une pompe à chaleur.
+- SG Ready et « Protection anti-légionelles automatique » ont été testés avec des données simulées, pas encore sur une pompe à chaleur.
 
 ## Licence
 

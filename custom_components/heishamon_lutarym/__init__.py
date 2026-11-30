@@ -33,6 +33,8 @@ from .const import (
     CONF_DHW_WINDOW_START,
     CONF_GRID_ENTITY,
     CONF_PRICE,
+    CONF_SG_CONTACT_1,
+    CONF_SG_CONTACT_2,
     DEFAULT_PRICE,
     DEFAULT_DHW_WINDOW_END,
     DEFAULT_DHW_WINDOW_START,
@@ -50,6 +52,8 @@ from .entity import Geraet
 from .firmware import FirmwareCoordinator
 from .statistik import Warmwasserstatistik
 from .analyse import Betriebsanalyse
+from .legionellen import LegionellenPlaner
+from .sgready import SgReady
 from .warmwasser import WarmwasserPlaner
 
 _LOGGER = logging.getLogger(__name__)
@@ -226,7 +230,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Warmwasser zur waermsten Tageszeit: nur mit Steuerung. Die Wetter-Entity
     # aus den Optionen (bis 1.7.x) ist nur noch der Startwert der Wetterquelle.
     wetter_entity = einstellung(entry, CONF_WEATHER_ENTITY, None) or None
+
+    # SG-Ready: nur wenn beide Kontakte gewaehlt sind
+    kontakt_1 = einstellung(entry, CONF_SG_CONTACT_1, None) or None
+    kontakt_2 = einstellung(entry, CONF_SG_CONTACT_2, None) or None
+    sg = SgReady(hass, kontakt_1, kontakt_2) if kontakt_1 and kontakt_2 else None
+    hass.data[DOMAIN][entry.entry_id]["sg_ready"] = sg
+
     planer = None
+    legionellen = None
     if not listening_only:
         planer = WarmwasserPlaner(
             hass,
@@ -237,12 +249,30 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             int(einstellung(entry, CONF_DHW_MAX_MINUTES, DEFAULT_DHW_MAX_MINUTES)),
             int(einstellung(entry, CONF_DHW_WINDOW_START, DEFAULT_DHW_WINDOW_START)),
             int(einstellung(entry, CONF_DHW_WINDOW_END, DEFAULT_DHW_WINDOW_END)),
+            sg,
         )
+        legionellen = LegionellenPlaner(
+            hass,
+            entry.entry_id,
+            api,
+            coordinator,
+            planer,
+            int(einstellung(entry, CONF_DHW_MAX_MINUTES, DEFAULT_DHW_MAX_MINUTES)),
+            sg,
+        )
+        planer.legionellen = legionellen
     hass.data[DOMAIN][entry.entry_id]["warmwasser"] = planer
+    hass.data[DOMAIN][entry.entry_id]["legionellen"] = legionellen
+    register = er.async_get(hass)
+    kennung = entry.unique_id or host
+    if sg is None:
+        entity_id = register.async_get_entity_id(
+            "sensor", DOMAIN, f"heishamon_{kennung}_sg_ready_state"
+        )
+        if entity_id:
+            register.async_remove(entity_id)
     if planer is None:
         # Funktion abgeschaltet: verwaiste Entities nicht stehen lassen
-        register = er.async_get(hass)
-        kennung = entry.unique_id or host
         for plattform, schluessel in (
             ("switch", "dhw_warmest_time"),
             ("sensor", "dhw_planned"),
@@ -250,6 +280,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             ("time", "dhw_needed_from"),
             ("time", "dhw_needed_until"),
             ("select", "dhw_weather_source"),
+            ("switch", "legionella_auto"),
+            ("number", "legionella_interval"),
+            ("sensor", "legionella_planned"),
         ):
             entity_id = register.async_get_entity_id(
                 plattform, DOMAIN, f"heishamon_{kennung}_{schluessel}"
@@ -310,6 +343,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if planer is not None:
         await planer.async_start()
         entry.async_on_unload(planer.async_stop)
+    if legionellen is not None:
+        await legionellen.async_start()
+        entry.async_on_unload(legionellen.async_stop)
     entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
     return True
 

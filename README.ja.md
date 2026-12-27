@@ -349,4 +349,4 @@ Panasonic の据付説明書（H シリーズと J シリーズ）によると�
 
 ## ライセンス
 
-MIT, 2026 Lutarym
+GNU General Public License v3.0 (GPL-3.0)、LICENSE を参照。Copyright 2026 Lutarym

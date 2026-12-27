@@ -349,4 +349,4 @@ Values of the attribute `status`: `aus` (off), `geplant` (planned), `geplant_ohn
 
 ## License
 
-GNU General Public License v3.0 (GPL-3.0), siehe LICENSE. Copyright 2026 Lutarym
+GNU General Public License v3.0 (GPL-3.0), see LICENSE. Copyright 2026 Lutarym

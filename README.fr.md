@@ -349,4 +349,4 @@ Valeurs de l'attribut `status` : `aus` (désactivé), `geplant` (prévu), `gepla
 
 ## Licence
 
-MIT, 2026 Lutarym
+GNU General Public License v3.0 (GPL-3.0), voir LICENSE. Copyright 2026 Lutarym

@@ -349,4 +349,4 @@ Werte des Attributs `status`: `aus`, `geplant`, `geplant_ohne_vorhersage`, `laeu
 
 ## Lizenz
 
-MIT, 2026 Lutarym
+GNU General Public License v3.0 (GPL-3.0), siehe LICENSE. Copyright 2026 Lutarym
